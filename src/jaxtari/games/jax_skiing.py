@@ -806,9 +806,8 @@ class JaxSkiing(JaxEnvironment[SkiingState, SkiingObservation, SkiingInfo, Skiin
         w, h = int(c.screen_width), int(c.screen_height)
 
         # --- Skier ---
-        # Map skier_pos (0..7) to angles
-        # 0->270, 1->292.5, 2->315, 3->337.5, 4->22.5, 5->45, 6->67.5, 7->90
-        angles = jnp.array([270.0, 292.5, 315.0, 337.5, 22.5, 45.0, 67.5, 90.0], dtype=jnp.float32)
+        # Map skier_pos (0..9) to the angle of the sprite the renderer draws
+        angles = jnp.array([270.0, 292.5, 315.0, 337.5, 337.5, 22.5, 22.5, 45.0, 67.5, 90.0], dtype=jnp.float32)
         skier_ori = angles[state.skier_pos]
 
         skier = ObjectObservation.create(
