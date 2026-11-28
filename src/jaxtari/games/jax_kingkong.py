@@ -952,9 +952,9 @@ class JaxKingKong(JaxEnvironment[KingKongState, KingKongObservation, KingKongInf
 				operand=None
 			)
 
-			# bonus timer ticks every 63 frames
+			# bonus timer ticks every 64 frames, as in ALE
 			new_bonus_timer = jax.lax.cond(
-				jnp.logical_and(jnp.logical_and(state.stage_steps != 0, state.stage_steps % 63 == 0), state.bonus_timer > 0),
+				jnp.logical_and(jnp.logical_and(state.stage_steps != 0, state.stage_steps % 64 == 0), state.bonus_timer > 0),
 				lambda _: jnp.maximum(0, state.bonus_timer - self.consts.BONUS_DECREMENT),
 				lambda _: state.bonus_timer,
 				operand=None
