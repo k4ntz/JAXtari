@@ -930,6 +930,7 @@ class JaxKingKong(JaxEnvironment[KingKongState, KingKongObservation, KingKongInf
 			return state.replace(
 				gamestate=new_gamestate,
 				stage_steps=0,
+				score=state.score + jnp.where(player_reached_top, state.bonus_timer, 0),
 				player_x=new_player_x,
 				player_y=new_player_y,
 				princess_visible=1,
@@ -951,9 +952,9 @@ class JaxKingKong(JaxEnvironment[KingKongState, KingKongObservation, KingKongInf
 				operand=None
 			)
 
-			# bonus timer ticks every 63 frames
+			# bonus timer ticks every 64 frames, as in ALE
 			new_bonus_timer = jax.lax.cond(
-				jnp.logical_and(jnp.logical_and(state.stage_steps != 0, state.stage_steps % 63 == 0), state.bonus_timer > 0),
+				jnp.logical_and(jnp.logical_and(state.stage_steps != 0, state.stage_steps % 64 == 0), state.bonus_timer > 0),
 				lambda _: jnp.maximum(0, state.bonus_timer - self.consts.BONUS_DECREMENT),
 				lambda _: state.bonus_timer,
 				operand=None
@@ -2327,7 +2328,7 @@ class JaxKingKong(JaxEnvironment[KingKongState, KingKongObservation, KingKongInf
 
 	@partial(jax.jit, static_argnums=(0,))
 	def _get_reward(self, previous_state: KingKongState, state: KingKongState):
-		return state.score - previous_state.score # could be changed to also account for bonus timer e.g. 
+		return state.score - previous_state.score
 
 	@partial(jax.jit, static_argnums=(0,))
 	def _get_done(self, state: KingKongState) -> bool:
