@@ -3156,20 +3156,36 @@ def step_full(env_state: EnvState, action: int, env_instance: 'JaxGravitar'):
         _, st_b, rew_b, inf_b, key_b, lvl_b, lives_b, game_over_b, rst_b = branch_args
         new_key, subkey = jax.random.split(key_b)
 
-        new_obs, map_state = jax.lax.cond(
-            game_over_b,
-            lambda: env_instance.reset_map(subkey),
-            lambda: env_instance.reset_map(
+        def _on_game_over():
+            terminal_state = st_b.replace(
+                key=new_key,
+                lives=jnp.maximum(lives_b, jnp.int32(0)),
+                done=jnp.array(True),
+            )
+            return env_instance._get_observation(terminal_state), terminal_state
+
+        def _on_respawn_map():
+            obs_m, map_state = env_instance.reset_map(
                 subkey,
                 lives=lives_b,
                 score=st_b.score,
                 fuel=st_b.fuel,
                 reactor_destroyed=st_b.reactor_destroyed,
                 planets_cleared_mask=st_b.planets_cleared_mask,
-            ),
+            )
+            return obs_m, map_state.replace(key=new_key, done=jnp.array(False))
+
+        new_obs, next_state = jax.lax.cond(
+            game_over_b,
+            _on_game_over,
+            _on_respawn_map,
         )
-        map_state = map_state.replace(key=new_key, done=jnp.array(False))
-        return new_obs, map_state, rew_b, game_over_b, inf_b.replace(level_cleared=jnp.array(False)), rst_b, lvl_b
+        new_info = inf_b.replace(
+            lives=next_state.lives,
+            done=next_state.done,
+            level_cleared=jnp.array(False),
+        )
+        return new_obs, next_state, rew_b, game_over_b, new_info, rst_b, lvl_b
 
     def branch_win_map(branch_args):
         _, st_b, rew_b, inf_b, key_b, lvl_b, _, _, rst_b = branch_args
