@@ -3070,7 +3070,7 @@ def step_full(env_state: EnvState, action: int, env_instance: 'JaxGravitar'):
 
     # 2) event detection (branch-free boolean math)
     life_lost = state_after_step.lives < env_state.lives
-    fuel_depleted = state_after_step.fuel <= 0.0
+    fuel_depleted = state_after_step.fuel < 100.0
     is_level_mode = env_state.mode == jnp.int32(1)
     is_reactor_level = env_state.current_level == jnp.int32(4)
     is_arena_mode = env_state.mode == jnp.int32(2)
@@ -3094,9 +3094,13 @@ def step_full(env_state: EnvState, action: int, env_instance: 'JaxGravitar'):
 
     force_full_reset = (is_level_mode & (~is_reactor_level)) | fuel_depleted
     lives_after_death = jnp.where(
-        force_full_reset | is_level_mode,
-        state_after_step.lives,
-        state_after_step.lives - 1,
+        fuel_depleted,
+        jnp.int32(0),
+        jnp.where(
+            force_full_reset | is_level_mode,
+            state_after_step.lives,
+            state_after_step.lives - 1,
+        ),
     )
     is_game_over = force_full_reset | (lives_after_death <= 0)
     stay_in_level = is_level_mode & (~is_game_over) & (~is_reactor_level)
@@ -3197,9 +3201,10 @@ def step_full(env_state: EnvState, action: int, env_instance: 'JaxGravitar'):
         )
         solar_system_complete = st_b.reactor_destroyed | all_non_reactor_levels_cleared
 
+        solar_bonus_score = jnp.where(solar_system_complete, jnp.float32(SOLAR_SYSTEM_BONUS_SCORE), jnp.float32(0.0))
         final_fuel = st_b.fuel + jnp.where(solar_system_complete, SOLAR_SYSTEM_BONUS_FUEL, 0.0)
         final_lives = st_b.lives + jnp.where(solar_system_complete, SOLAR_SYSTEM_BONUS_LIVES, 0)
-        final_score = st_b.score + jnp.where(solar_system_complete, SOLAR_SYSTEM_BONUS_SCORE, 0.0)
+        final_score = st_b.score + solar_bonus_score
         final_reactor = jnp.where(solar_system_complete, jnp.array(False), st_b.reactor_destroyed)
         final_planets = jnp.where(
             solar_system_complete,
@@ -3249,7 +3254,13 @@ def step_full(env_state: EnvState, action: int, env_instance: 'JaxGravitar'):
 
         final_state = jax.lax.cond(st_b.mode == 2, setup_arena_return, setup_level_return)
         new_obs = env_instance._get_observation(final_state)
-        return new_obs, final_state, rew_b, jnp.array(False), inf_b.replace(level_cleared=jnp.array(True)), rst_b, lvl_b
+        new_info = inf_b.replace(
+            lives=final_state.lives,
+            score=final_state.score,
+            fuel=final_state.fuel,
+            level_cleared=jnp.array(True),
+        )
+        return new_obs, final_state, rew_b + solar_bonus_score, jnp.array(False), new_info, rst_b, lvl_b
 
     return jax.lax.switch(
         t_idx,
