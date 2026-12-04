@@ -806,9 +806,8 @@ class JaxSkiing(JaxEnvironment[SkiingState, SkiingObservation, SkiingInfo, Skiin
         w, h = int(c.screen_width), int(c.screen_height)
 
         # --- Skier ---
-        # Map skier_pos (0..7) to angles
-        # 0->270, 1->292.5, 2->315, 3->337.5, 4->22.5, 5->45, 6->67.5, 7->90
-        angles = jnp.array([270.0, 292.5, 315.0, 337.5, 22.5, 45.0, 67.5, 90.0], dtype=jnp.float32)
+        # Map skier_pos (0..9) to the angle of the sprite the renderer draws
+        angles = jnp.array([270.0, 292.5, 315.0, 337.5, 337.5, 22.5, 22.5, 45.0, 67.5, 90.0], dtype=jnp.float32)
         skier_ori = angles[state.skier_pos]
 
         skier = ObjectObservation.create(
@@ -878,12 +877,13 @@ class JaxSkiing(JaxEnvironment[SkiingState, SkiingObservation, SkiingInfo, Skiin
         if self.consts.USE_ORIGINAL_ALE_REWARD:
             # https://github.com/Farama-Foundation/Arcade-Learning-Environment/blob/d10a9b3f2ea27da2a53d3bed732ef62c5c51b82f/src/ale/games/supported/Skiing.cpp
             # In ALE, the final reward incorporates a massive penalty for missed gates.
-            done = self._get_done(state)
-            missed_gates = 20 - state.successful_gates
+            # It is paid at the finish only, not when the time limit is reached.
+            finished = state.gates_seen >= 20
+            missed_gates = state.successful_gates  # counts down from 20
             end_penalty = -(missed_gates * 500.0)
             
             step_reward = self.consts.ORIGINAL_SCORES[state.step_count % 3] # time penalty
-            reward = jnp.where(done, end_penalty, step_reward).astype(jnp.float32)
+            reward = jnp.where(finished, end_penalty, step_reward).astype(jnp.float32)
             return reward
             
         return (previous_state.successful_gates - state.successful_gates).astype(jnp.float32)
