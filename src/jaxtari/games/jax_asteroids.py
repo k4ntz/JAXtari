@@ -1040,7 +1040,7 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
         asteroid_states, side_step_counter, rng_key = self.asteroids_step(state)
 
         side_step = side_step_counter > state.side_step_counter
-        asteroid_states, colliding_asteroids, score, p_hit, m_hit, rng_key = self.resolve_collisions(
+        asteroid_states, colliding_asteroids, raw_score, p_hit, m_hit, rng_key = self.resolve_collisions(
             self.to_screen_pos(player_x),
             self.to_screen_pos(player_y),
             respawn_timer == 0,
@@ -1053,9 +1053,9 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
 
         # reset score if it exceeds maximum
         score = jax.lax.cond(
-            score >= self.consts.MAX_SCORE,
-            lambda: score - self.consts.MAX_SCORE,
-            lambda: score
+            raw_score >= self.consts.MAX_SCORE,
+            lambda: raw_score - self.consts.MAX_SCORE,
+            lambda: raw_score
         )
 
         # set missiles to inactive if they hit an asteroid
@@ -1104,8 +1104,8 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
             lambda: respawn_timer
         )
 
-        # update lives
-        lives = lives + score//self.consts.POINTS_PER_LIFE - state.score//self.consts.POINTS_PER_LIFE
+        # update lives from unwrapped score so wrapping at MAX_SCORE grants the extra life
+        lives = lives + raw_score//self.consts.POINTS_PER_LIFE - state.score//self.consts.POINTS_PER_LIFE
         # limit lives at maximum
         lives = jax.lax.cond(
             lives > self.consts.MAX_LIVES,
@@ -1255,7 +1255,12 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
 
     @partial(jax.jit, static_argnums=(0,))
     def _get_reward(self, previous_state: AsteroidsState, state: AsteroidsState):
-        return state.score - previous_state.score
+        diff = state.score - previous_state.score
+        return jnp.where(
+            diff < -(self.consts.MAX_SCORE // 2),
+            diff + self.consts.MAX_SCORE,
+            diff,
+        )
 
     @partial(jax.jit, static_argnums=(0,))
     def _get_done(self, state: AsteroidsState) -> bool:
