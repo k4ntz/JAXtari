@@ -6,23 +6,66 @@ from jaxtari.modification import JaxtariInternalModPlugin, JaxtariPostStepModPlu
 from jaxtari.games.jax_seaquest import SeaquestState, SpawnState
 
 
-class DisableEnemiesMod(JaxtariPostStepModPlugin):
-    """Disable enemies in the environment."""
-    
+# Fully transparent 1x1 RGBA sprite (inline, so no file is needed in the sprite pack).
+_TRANSPARENT = jnp.zeros((1, 1, 4), dtype=jnp.uint8)
+
+
+class DisableEnemiesMod(JaxtariInternalModPlugin):
+    """Turn off sharks, enemy subs, the surface sub and enemy torpedoes; divers spawn as usual.
+
+    The enemies are still simulated: they spawn, move and swim off exactly as in the base game.
+    That keeps the per-lane wave timers running, which also schedule the divers (divers only
+    co-spawn with an escort wave, and a lane's timer reloads only when its wave is shot or
+    swims off). The enemies are made inert instead:
+
+    - they never collide with the player (no death, no collision points),
+    - player torpedoes pass through them (no kills, no points; the RNG draw is kept),
+    - they are inactive in the observation,
+    - they are drawn with a transparent sprite.
+
+    The previous version zeroed the enemy positions after every step. A wave removed that way
+    is neither shot nor swims off, so its lane timer stayed parked and divers stopped spawning
+    after the first wave per lane (until a life loss reset the timers).
+    """
+
+    asset_overrides = {
+        "shark_base": {"name": "shark_base", "type": "group", "data": [_TRANSPARENT] * 2},
+        "enemy_sub": {"name": "enemy_sub", "type": "group", "data": [_TRANSPARENT] * 3},
+        "enemy_torp": {"name": "enemy_torp", "type": "single", "data": _TRANSPARENT},
+    }
+
     @partial(jax.jit, static_argnums=(0,))
-    def run(self, prev_state: SeaquestState, new_state: SeaquestState) -> SeaquestState:
-        """
-        This function is called by the wrapper *after*
-        the main step is complete.
-        Access the environment via self._env (set by JaxtariModWrapper).
-        """
-        # Zero out all enemy positions
-        return new_state.replace(
-            shark_positions=jnp.zeros_like(new_state.shark_positions),
-            sub_positions=jnp.zeros_like(new_state.sub_positions),
-            enemy_missile_positions=jnp.zeros_like(new_state.enemy_missile_positions),
-            surface_sub_position=jnp.zeros_like(new_state.surface_sub_position)
+    def check_missile_collisions(self, missile_pos, shark_positions, sub_positions,
+                                 diver_positions, score, successful_rescues, spawn_state,
+                                 rng_key):
+        """Run the original with no enemies present, keeping the real enemy positions."""
+        env = self._env
+        (new_missile_pos, _, _, new_diver_positions, new_score, new_spawn_state,
+         new_rng_key) = type(env).check_missile_collisions(
+            env, missile_pos, jnp.zeros_like(shark_positions), jnp.zeros_like(sub_positions),
+            diver_positions, score, successful_rescues, spawn_state, rng_key)
+        return (new_missile_pos, shark_positions, sub_positions, new_diver_positions,
+                new_score, new_spawn_state, new_rng_key)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def check_player_collision(self, player_x, player_y, submarine_list, shark_list,
+                               surface_sub_pos, enemy_projectile_list, score,
+                               successful_rescues):
+        """Enemies, the surface sub and enemy torpedoes never hit the player."""
+        points = self._env.calculate_kill_points(successful_rescues)
+        return jnp.array(False), jnp.zeros_like(points)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def _get_observation(self, state: SeaquestState):
+        """Report every enemy and enemy torpedo as inactive."""
+        env = self._env
+        hidden = state.replace(
+            shark_positions=jnp.zeros_like(state.shark_positions),
+            sub_positions=jnp.zeros_like(state.sub_positions),
+            surface_sub_position=jnp.zeros_like(state.surface_sub_position),
+            enemy_missile_positions=jnp.zeros_like(state.enemy_missile_positions),
         )
+        return type(env)._get_observation(env, hidden)
 
 
 class NoDiversMod(JaxtariInternalModPlugin):
