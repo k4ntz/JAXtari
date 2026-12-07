@@ -160,6 +160,7 @@ class AsteroidsConstants(AutoDerivedConstants):
     # --- OTHER CONSTANTS ---
     RESPAWN_DELAY: int = struct.field(pytree_node=False, default=136)
     H_SPACE_DELAY: int = struct.field(pytree_node=False, default=62)
+    H_SPACE_COOLDOWN: int = struct.field(pytree_node=False, default=2)
     ACCEL_PER_ROTATION: chex.Array = struct.field(pytree_node=False, default_factory=lambda: jnp.array([
         (0, -64),
         (-25, -59),
@@ -461,7 +462,7 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
         new_player_y = jax.random.randint(subkey_y, [], self.consts.MIN_PLAYER_Y, self.consts.MAX_PLAYER_Y+1)
 
         respawn_timer, player_x, player_y, player_speed_x, player_speed_y = jax.lax.cond(
-            down,
+            jnp.logical_and(down, state_respawn_timer == 0),
             lambda: (self.consts.RESPAWN_DELAY+1, new_player_x, new_player_y, 0, 0),
             lambda: (state_respawn_timer, player_x, player_y, player_speed_x, player_speed_y),
         )
@@ -1033,17 +1034,17 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
 
         # update missile positions, rotations and lifespans
         missile_states, missile_rdy = self.missile_step(
-            state, player_x, player_y, player_speed_x, player_speed_y, player_rotation, action, respawn_timer==0
+            state, player_x, player_y, player_speed_x, player_speed_y, player_rotation, action, respawn_timer <= 0
         )
 
         # update asteroids
         asteroid_states, side_step_counter, rng_key = self.asteroids_step(state)
 
         side_step = side_step_counter > state.side_step_counter
-        asteroid_states, colliding_asteroids, score, p_hit, m_hit, rng_key = self.resolve_collisions(
+        asteroid_states, colliding_asteroids, raw_score, p_hit, m_hit, rng_key = self.resolve_collisions(
             self.to_screen_pos(player_x),
             self.to_screen_pos(player_y),
-            respawn_timer == 0,
+            respawn_timer <= 0,
             missile_states,
             asteroid_states,
             side_step,
@@ -1053,9 +1054,9 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
 
         # reset score if it exceeds maximum
         score = jax.lax.cond(
-            score >= self.consts.MAX_SCORE,
-            lambda: score - self.consts.MAX_SCORE,
-            lambda: score
+            raw_score >= self.consts.MAX_SCORE,
+            lambda: raw_score - self.consts.MAX_SCORE,
+            lambda: raw_score
         )
 
         # set missiles to inactive if they hit an asteroid
@@ -1077,6 +1078,12 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
             lambda: (player_x, player_y, player_speed_x, player_speed_y, player_rotation, state.lives)
         )
 
+        # tick post-hyperspace re-entry cooldown back to 0 (ship is active/collidable while < 0)
+        respawn_timer = jax.lax.cond(
+            respawn_timer < 0,
+            lambda: respawn_timer + 1,
+            lambda: respawn_timer
+        )
         # update respawn timer if it is not zero already, delay respawn until spawn area is clear
         respawn_timer = jax.lax.cond(
             jnp.logical_and(
@@ -1094,7 +1101,7 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
         )
         respawn_timer = jax.lax.cond(
             respawn_timer > self.consts.RESPAWN_DELAY + self.consts.H_SPACE_DELAY,
-            lambda: 0,
+            lambda: -self.consts.H_SPACE_COOLDOWN,
             lambda: respawn_timer
         )
         # set respawn timer when player is hit
@@ -1104,8 +1111,8 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
             lambda: respawn_timer
         )
 
-        # update lives
-        lives = lives + score//self.consts.POINTS_PER_LIFE - state.score//self.consts.POINTS_PER_LIFE
+        # update lives from unwrapped score so wrapping at MAX_SCORE grants the extra life
+        lives = lives + raw_score//self.consts.POINTS_PER_LIFE - state.score//self.consts.POINTS_PER_LIFE
         # limit lives at maximum
         lives = jax.lax.cond(
             lives > self.consts.MAX_LIVES,
@@ -1255,7 +1262,12 @@ class JaxAsteroids(JaxEnvironment[AsteroidsState, AsteroidsObservation, Asteroid
 
     @partial(jax.jit, static_argnums=(0,))
     def _get_reward(self, previous_state: AsteroidsState, state: AsteroidsState):
-        return state.score - previous_state.score
+        diff = state.score - previous_state.score
+        return jnp.where(
+            diff < -(self.consts.MAX_SCORE // 2),
+            diff + self.consts.MAX_SCORE,
+            diff,
+        )
 
     @partial(jax.jit, static_argnums=(0,))
     def _get_done(self, state: AsteroidsState) -> bool:
@@ -1333,7 +1345,7 @@ class AsteroidsRenderer(JAXGameRenderer):
             (state.respawn_timer >= 126) & (state.respawn_timer < 130),
             lambda: self.PLAYER_MASKS_STACKED[18], lambda: player_mask)
         is_visible = (state.step_counter % 2 == 0) & \
-                     ((state.respawn_timer >= 126) & (state.respawn_timer < 136) | (state.respawn_timer == 0))
+                     ((state.respawn_timer >= 126) & (state.respawn_timer < 136) | (state.respawn_timer <= 0))
         raster = jax.lax.cond(
             is_visible,
             lambda r: self.jr.render_at_clipped(
