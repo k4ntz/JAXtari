@@ -31,7 +31,8 @@ jobs:
   run-tests:
     if: ${{ inputs.game_matrix != '[]' && inputs.game_matrix != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Montezuma's Revenge needs more time under --slow (see #410).
+    timeout-minutes: ${{ matrix.game == 'montezumarevenge' && 240 || 120 }}
     strategy:
       fail-fast: false
       matrix:
