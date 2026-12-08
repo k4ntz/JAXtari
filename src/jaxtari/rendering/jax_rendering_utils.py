@@ -57,8 +57,8 @@ class JaxRenderingUtils:
             'pattern': str,      # (Depends on type) String format pattern for numbered sequences.
             'data': array,       # (Optional) Raw JAX/Numpy array data (bypass file loading).
             'transpose': bool,   # (Optional) If True, transposes input (W, H, C) -> (H, W, C).
-            'recolor': rule,     # (Optional) recolor the loaded asset itself (same rules as below).
-            'recolorings': dict  # (Optional) definitions for generating color variants.
+            'recolor': rule,     # (Optional) recolor this asset itself (rule format as in `recolorings`).
+            'recolorings': dict  # (Optional) add recolored copies as extra assets named '<name>_<suffix>'.
         }
 
     Supported Asset Types
