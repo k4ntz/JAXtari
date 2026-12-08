@@ -112,6 +112,11 @@ def has_alt_sprites_marker(storage: Path | None = None) -> bool:
     return (other / ALT_SPRITES_MARKER_NAME).exists()
 
 
+def alternative_sprites_active(storage: Path | None = None) -> bool:
+    """True if the alternative (non-ROM) sprite pack is the installed one."""
+    return has_alt_sprites_marker(storage) and not has_ownership_marker(storage)
+
+
 def _version_file(storage: Path) -> Path:
     sprites_version = storage / "sprites" / VERSION_FILENAME
     if sprites_version.exists():
