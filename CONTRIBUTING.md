@@ -1,10 +1,11 @@
 # Contributing to Jaxtari
 
-Thank you for contributing! This guide covers the three most common contribution paths:
+Thank you for contributing! This guide covers the most common contribution paths:
 
 - [Adding a mod](#adding-a-mod)
 - [Adding an environment](#adding-an-environment)
 - [Adding a wrapper](#adding-a-wrapper)
+- [Changing sprites](#changing-sprites)
 
 For any of these, the workflow is:
 
@@ -373,6 +374,19 @@ Run the test suite:
 ```bash
 pytest tests/test_core_and_wrappers.py --slow
 ```
+
+---
+
+## Changing sprites
+
+Sprites ship in two downloadable packs (ROM and alternative), and some game logic reads sprite files, so a sprite change is a pack release:
+
+1. Regenerate both packs with `scripts/create_custom_sprites.py`. If game logic reads a sprite file (collision map, hitbox shape, exactly matched colour), add it to the script's keep-unchanged lists (`VERBATIM_IF_NAME_CONTAINS`, `SILHOUETTE_GLOBS`, `PINNED_COLOURS`).
+2. Upload both packs as **new** files. Never overwrite or delete a published pack: older releases and the paper tag download from those links.
+3. Update the URLs and SHA-256 checksums in `src/jaxtari/install_sprites.py`, raise `REQUIRED_SPRITE_VERSION` in `src/jaxtari/paths.py`, and add an entry to `docs/source/introduction/sprite_packs.md`.
+4. Add the `sprite-packs` label to the PR. This runs the ROM vs alternative pack check (identical game states in every game).
+
+The long-term hosting location for the packs is still being decided.
 
 ---
 

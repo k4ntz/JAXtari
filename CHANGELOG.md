@@ -61,8 +61,14 @@ everything that changed since then.
 - **Both packs**: sprites that were drawn in code or shipped in the repository
   (Air Raid, Slot Machine, Klax wave intro, some mod sprites) are now part of
   the packs.
+- **Checksums**: `install-sprites` verifies each downloaded pack against a
+  pinned SHA-256 and installs nothing on a mismatch. Published packs are never
+  overwritten; a new pack version gets a new file.
 
 ### Added
+- Sprite pack equivalence check (`--sprite-packs`, CI workflow "Sprite pack
+  equivalence", weekly or via the `sprite-packs` PR label): every game must
+  reach identical game states with the ROM and the alternative pack.
 - YOLO-based object detection (`jaxtari.detection`): gray96 detectors for 59
   games, an installer and a detection wrapper (#391).
 - New modifications: Seaquest (24 mods); Asteroids `shift_initial_rocks`,
