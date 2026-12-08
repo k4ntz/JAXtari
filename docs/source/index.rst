@@ -44,6 +44,7 @@ Users can interact with environments through a flexible wrapper system supportin
    :hidden:
 
    introduction/installation
+   introduction/sprite_packs
    introduction/usage
    introduction/environment
    introduction/Environments/index

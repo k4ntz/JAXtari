@@ -18,7 +18,7 @@ APP_NAME = "jaxtari"
 LEGACY_APP_NAME = "jaxatari"
 
 # Bump when the remote sprite zip contents change in a way that needs a refresh.
-REQUIRED_SPRITE_VERSION = 1
+REQUIRED_SPRITE_VERSION = 2
 VERSION_FILENAME = ".version"
 DECLINED_UPDATE_FILENAME = ".sprite_update_declined"
 OWNERSHIP_MARKER_NAME = ".ownership_confirmed"
@@ -110,6 +110,11 @@ def has_alt_sprites_marker(storage: Path | None = None) -> bool:
         return True
     other = legacy_storage_dir() if storage == canonical_storage_dir() else canonical_storage_dir()
     return (other / ALT_SPRITES_MARKER_NAME).exists()
+
+
+def alternative_sprites_active(storage: Path | None = None) -> bool:
+    """True if the alternative (non-ROM) sprite pack is the installed one."""
+    return has_alt_sprites_marker(storage) and not has_ownership_marker(storage)
 
 
 def _version_file(storage: Path) -> Path:

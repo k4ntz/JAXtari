@@ -47,6 +47,21 @@ everything that changed since then.
 - Autoreset under `vmap` only runs `reset` when a lane is done, which
   reduces wrapper overhead.
 
+### Changed (sprite packs)
+- **Sprite pack version 2** is required. Installed packs (ROM or alternative)
+  are updated after a prompt; see the docs page "Sprite packs" for details.
+- **Alternative pack**: backgrounds stay black and every color keeps its
+  grayscale brightness, so grayscale observations keep the ROM contrast
+  (#402). Game state is now identical to the ROM pack in all 70 games; v1
+  broke Air Raid and changed the dynamics of Alien, Bank Heist, Haunted
+  House, Miniature Golf, Montezuma's Revenge and Venture, so results obtained
+  with the v1 alternative pack in these games are not comparable. Text, logos
+  and digits are blocked out and the original PNG previews are no longer
+  shipped.
+- **Both packs**: sprites that were drawn in code or shipped in the repository
+  (Air Raid, Slot Machine, Klax wave intro, some mod sprites) are now part of
+  the packs.
+
 ### Added
 - YOLO-based object detection (`jaxtari.detection`): gray96 detectors for 59
   games, an installer and a detection wrapper (#391).
