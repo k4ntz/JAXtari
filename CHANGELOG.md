@@ -5,7 +5,7 @@ All notable changes to JAXtari are documented here. Versions follow
 rewards or episode boundaries are listed under **Changed (dynamics)**: results
 obtained with different versions are not directly comparable for those games.
 
-## [1.0.0] - 2026-12-07
+## [1.0.0] - 2026-12-08
 
 First stable release. The paper's results refer to v0.2; this section lists
 everything that changed since then.
