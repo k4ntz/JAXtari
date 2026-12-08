@@ -19,8 +19,8 @@ boundaries are the same.
 
 ## Version 2 (JAXtari 1.0)
 
-Most of the changes are in the alternative pack. The ROM pack only gained sprites that
-used to be drawn in code or shipped in the repository.
+Most of the changes are in the alternative pack. Sprites that used to be drawn in code
+or shipped in the repository are now part of both packs.
 
 ### Alternative pack
 
@@ -63,7 +63,7 @@ used to be drawn in code or shipped in the repository.
   - Mod sprites previously shipped in the repository: Kaboom red bombs (2), Journey Escape
     smaller player (6), Seaquest tiny divers (2).
 - **Removed:** `gravitar/enemy_orange_flipped.npy`, an unused screenshot.
-- Everything else in the ROM pack is unchanged, and games render exactly as with v1.
+- No other sprites changed for the original artwork; games render exactly as with v1.
 
 ### Code changes that come with v2
 
