@@ -73,6 +73,7 @@ markers = [
   "wrapper_full: tests that should run with the full wrapper recipe matrix",
   "ale_comparison: tests that compare Jaxtari behavior against ALE reference values",
   "serial: tests that must run without xdist parallel workers",
+  "sprite_packs: ROM vs alternative sprite pack equivalence (opt-in via --sprite-packs)",
 ]
 
 [dependency-groups]

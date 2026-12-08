@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import shutil
@@ -19,19 +20,36 @@ from jaxtari.paths import (
 )
 
 # 1. Configuration
-SPRITES_URL = os.environ.get(
-    "JAXTARI_SPRITES_URL",
-    os.environ.get(
-        "JAXTARI_SPRITES_URL",
-        "https://drive.google.com/uc?export=download&id=1UzAEfAKOa_3OaRXVoTrCFPpnbh5Zni28",
-    ),
+# Published packs are immutable: a new pack version gets a new file and a new
+# checksum here; old files stay online for older releases.
+DEFAULT_SPRITES_URL = "https://drive.google.com/uc?export=download&id=1UzAEfAKOa_3OaRXVoTrCFPpnbh5Zni28"
+DEFAULT_SPRITES_SHA256 = "fb6568250f74167ff59642bac9a25ac93cd84375459fdbaeb3b798278be1bb16"
+DEFAULT_ALT_SPRITES_URL = "https://drive.google.com/uc?export=download&id=1mx1JRwmT25fcXWlgZBFECkocksICMgY1"
+DEFAULT_ALT_SPRITES_SHA256 = "20d1a49b006b319adb51750d840e2423caee5dd416409aad16abacbf01ef5382"
+
+SPRITES_URL = os.environ.get("JAXTARI_SPRITES_URL", DEFAULT_SPRITES_URL)
+ALT_SPRITES_URL = os.environ.get("JAXTARI_ALT_SPRITES_URL", DEFAULT_ALT_SPRITES_URL)
+
+
+def _expected_sha256(url: str, default_url: str, default_sha256: str, env_name: str) -> str | None:
+    """Checksum to verify ``url`` against, or ``None`` to skip verification.
+
+    The pinned checksum applies to the default URL. A custom URL is only
+    verified when a checksum is given via ``env_name``.
+    """
+    override = os.environ.get(env_name, "").strip().lower()
+    if override:
+        return override
+    if url == default_url:
+        return default_sha256
+    return None
+
+
+SPRITES_SHA256 = _expected_sha256(
+    SPRITES_URL, DEFAULT_SPRITES_URL, DEFAULT_SPRITES_SHA256, "JAXTARI_SPRITES_SHA256"
 )
-ALT_SPRITES_URL = os.environ.get(
-    "JAXTARI_ALT_SPRITES_URL",
-    os.environ.get(
-        "JAXTARI_ALT_SPRITES_URL",
-        "https://drive.google.com/uc?export=download&id=1mx1JRwmT25fcXWlgZBFECkocksICMgY1",
-    ),
+ALT_SPRITES_SHA256 = _expected_sha256(
+    ALT_SPRITES_URL, DEFAULT_ALT_SPRITES_URL, DEFAULT_ALT_SPRITES_SHA256, "JAXTARI_ALT_SPRITES_SHA256"
 )
 STATES_URL = os.environ.get(
     "JAXTARI_STATES_URL",
@@ -66,6 +84,28 @@ def _download_archive(url: str) -> bytes:
     response = requests.get(url, stream=True)
     response.raise_for_status()
     return response.content
+
+
+class SpritePackChecksumError(RuntimeError):
+    """The downloaded sprite pack does not match its pinned checksum."""
+
+
+def _verify_sha256(data: bytes, expected: str | None, url: str) -> None:
+    """Raise ``SpritePackChecksumError`` if ``data`` doesn't hash to ``expected``."""
+    if expected is None:
+        print("No checksum given for this custom sprite URL; skipping verification.")
+        return
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise SpritePackChecksumError(
+            f"Checksum mismatch for the sprite pack from {url}\n"
+            f"  expected sha256: {expected}\n"
+            f"  got sha256:      {actual}\n"
+            "Nothing was installed. The file changed upstream, or the download "
+            "returned an error page (e.g. Google Drive's download quota). Retry "
+            "later; if it keeps failing, please open an issue at "
+            "https://github.com/k4ntz/JAXtari/issues."
+        )
 
 
 def _extract_named_dir(archive_bytes: bytes, folder_name: str, dest_dir: Path) -> None:
@@ -149,6 +189,11 @@ def download_and_extract(*, accepted_ownership: bool | None = None) -> None:
         STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
         sprites_archive = _download_archive(sprites_url)
+        _verify_sha256(
+            sprites_archive,
+            SPRITES_SHA256 if accepted_ownership else ALT_SPRITES_SHA256,
+            sprites_url,
+        )
         print("Extracting sprites...")
         if accepted_ownership:
             _extract_named_dir(sprites_archive, "sprites", STORAGE_DIR)
