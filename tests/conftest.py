@@ -61,6 +61,12 @@ def pytest_addoption(parser):
         default=False,
         help="Include full wrapper-matrix tests.",
     )
+    parser.addoption(
+        "--sprite-packs",
+        action="store_true",
+        default=False,
+        help="Include the ROM vs alternative sprite pack equivalence check (needs both packs).",
+    )
 
 def pytest_configure(config):
     """Registers the 'requires_snapshot' marker."""
@@ -73,6 +79,10 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "gpu: requires CUDA; skipped unless JAXTARI_GPU_TESTS=1 (excluded from GitHub CI)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "sprite_packs: ROM vs alternative sprite pack equivalence; runs only with --sprite-packs",
     )
 
 
@@ -108,6 +118,7 @@ def pytest_collection_modifyitems(config, items):
     include_integration = bool(config.getoption("integration"))
     include_slow = bool(config.getoption("slow"))
     include_wrapper_full = bool(config.getoption("wrapper_full"))
+    include_sprite_packs = bool(config.getoption("sprite_packs"))
     if include_slow:
         include_integration = True
         include_wrapper_full = True
@@ -140,6 +151,9 @@ def pytest_collection_modifyitems(config, items):
             deselected.append(item)
             continue
         if item.get_closest_marker("wrapper_full") and not include_wrapper_full:
+            deselected.append(item)
+            continue
+        if item.get_closest_marker("sprite_packs") and not include_sprite_packs:
             deselected.append(item)
             continue
         kept.append(item)
