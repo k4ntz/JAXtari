@@ -18,7 +18,7 @@ APP_NAME = "jaxtari"
 LEGACY_APP_NAME = "jaxatari"
 
 # Bump when the remote sprite zip contents change in a way that needs a refresh.
-REQUIRED_SPRITE_VERSION = 1
+REQUIRED_SPRITE_VERSION = 2
 VERSION_FILENAME = ".version"
 DECLINED_UPDATE_FILENAME = ".sprite_update_declined"
 OWNERSHIP_MARKER_NAME = ".ownership_confirmed"

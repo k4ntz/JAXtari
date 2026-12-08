@@ -23,14 +23,14 @@ SPRITES_URL = os.environ.get(
     "JAXTARI_SPRITES_URL",
     os.environ.get(
         "JAXTARI_SPRITES_URL",
-        "https://drive.google.com/uc?export=download&id=18H6G-xOOrpGujiwKTs4K5LaFh4W9pmVK",
+        "https://drive.google.com/uc?export=download&id=1UzAEfAKOa_3OaRXVoTrCFPpnbh5Zni28",
     ),
 )
 ALT_SPRITES_URL = os.environ.get(
     "JAXTARI_ALT_SPRITES_URL",
     os.environ.get(
         "JAXTARI_ALT_SPRITES_URL",
-        "https://drive.google.com/uc?export=download&id=1yODhHqXMvSbMlVeCM8vfekU1lPbkgbCb",
+        "https://drive.google.com/uc?export=download&id=1mx1JRwmT25fcXWlgZBFECkocksICMgY1",
     ),
 )
 STATES_URL = os.environ.get(
