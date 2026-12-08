@@ -259,6 +259,7 @@ class SlotMachineRenderer(JAXGameRenderer):
     - TV.npy
     - Bell.npy
     - Car.npy
+    - digit_0.npy ... digit_9.npy (8x6 credit/wager digits)
 
     """
 
@@ -292,6 +293,10 @@ class SlotMachineRenderer(JAXGameRenderer):
             self.COLOR_TO_ID,
             self.FLIP_OFFSETS
         ) = self.jr.load_and_setup_assets(final_asset_config, self.sprite_dir)
+        # Credit/wager digits: only their shape is used, they are drawn in the number color
+        self.DIGIT_PATTERNS = jnp.stack([
+            self.jr.loadFrame(os.path.join(self.sprite_dir, f"digit_{i}.npy"))[..., 3] > 0 for i in range(10)
+        ]).astype(jnp.int32)
 
     def _load_scaled_symbols_rgba(self, scale_factor: float) -> Any:
         """Load symbol RGBA sprites from disk and downscale them by scale_factor, keep dtype uint8."""
@@ -636,32 +641,7 @@ class SlotMachineRenderer(JAXGameRenderer):
         return jax.lax.fori_loop(0, digits.shape[0], body, raster)
 
     def _render_digit_bitmap_id(self, raster: jnp.ndarray, digit: int, x: int, y: int, color_id: int) -> jnp.ndarray:
-
-        # Pre-define digit patterns
-        digit_patterns = jnp.array([
-            [[0, 1, 1, 1, 1, 0], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1],
-             [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0]],
-            [[0, 0, 1, 1, 0, 0], [0, 1, 1, 1, 0, 0], [1, 1, 1, 1, 0, 0], [0, 0, 1, 1, 0, 0], [0, 0, 1, 1, 0, 0],
-             [0, 0, 1, 1, 0, 0], [0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 1, 1]],
-            [[1, 1, 1, 1, 1, 0], [1, 1, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0], [1, 1, 0, 0, 0, 0],
-             [1, 1, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1]],
-            [[1, 1, 1, 1, 1, 0], [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0], [0, 0, 0, 0, 1, 1],
-             [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1], [1, 1, 1, 1, 1, 0]],
-            [[1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1],
-             [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1]],
-            [[1, 1, 1, 1, 1, 1], [1, 1, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0], [1, 1, 1, 1, 1, 0], [0, 0, 0, 0, 1, 1],
-             [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1], [1, 1, 1, 1, 1, 0]],
-            [[0, 1, 1, 1, 1, 0], [1, 1, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0], [1, 1, 1, 1, 1, 0], [1, 1, 0, 0, 1, 1],
-             [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0]],
-            [[1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1], [0, 0, 0, 1, 1, 0], [0, 0, 1, 1, 0, 0], [0, 1, 1, 0, 0, 0],
-             [0, 1, 1, 0, 0, 0], [0, 1, 1, 0, 0, 0], [0, 1, 1, 0, 0, 0]],
-            [[0, 1, 1, 1, 1, 0], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0], [1, 1, 0, 0, 1, 1],
-             [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0]],
-            [[0, 1, 1, 1, 1, 0], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [1, 1, 0, 0, 1, 1], [0, 1, 1, 1, 1, 1],
-             [0, 0, 0, 0, 1, 1], [0, 0, 0, 0, 1, 1], [0, 1, 1, 1, 1, 0]],
-        ], dtype=jnp.int32)
-
-        pattern = digit_patterns[digit]
+        pattern = self.DIGIT_PATTERNS[digit]
         digit_h, digit_w = pattern.shape
 
         # Bounds checking

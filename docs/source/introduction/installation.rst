@@ -33,8 +33,9 @@ Sprite Assets
 -------------
 
 Next, you need to download the original Atari 2600 sprites. Before downloading,
-you will be asked to confirm ownership of the original ROMs:
+you will be asked to confirm ownership of the original ROMs. If you don't confirm, an
+alternative sprite pack is installed instead (see :doc:`sprite_packs`):
 
 .. code-block:: bash
 
-   .venv/bin/install_sprites
+   .venv/bin/install-sprites

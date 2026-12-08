@@ -1,11 +1,11 @@
 [project]
 name = "jaxatari"
-version = "0.2.0"
+version = "1.0.0"
 description = "Temporary alias for JAXtari. Prefer installing jaxtari and using import jaxtari — this shim will be removed soon."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["JAXtari==0.2.0"]
+dependencies = ["JAXtari==1.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/k4ntz/JAXAtari"

@@ -1,6 +1,6 @@
 [project]
 name = "JAXtari"
-version = "0.2.0"
+version = "1.0.0"
 description = "GPU-accelerated, object-centric Atari environments for reinforcement learning with JAX."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -73,6 +73,7 @@ markers = [
   "wrapper_full: tests that should run with the full wrapper recipe matrix",
   "ale_comparison: tests that compare Jaxtari behavior against ALE reference values",
   "serial: tests that must run without xdist parallel workers",
+  "sprite_packs: ROM vs alternative sprite pack equivalence (opt-in via --sprite-packs)",
 ]
 
 [dependency-groups]
