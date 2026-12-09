@@ -1,5 +1,6 @@
 import jax
 import jax.numpy as jnp
+import numpy as np
 from functools import partial
 import os
 import sys
@@ -201,6 +202,17 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
         ])
         self.temple_color_maps = self._create_temple_color_maps()
 
+        # Walls, stamped room sprites and holes depend on room_id alone: build
+        # them once per room. Ladders and ropes are still drawn from the state.
+        # The extra last entry is the default geometry, used for any room_id
+        # outside [0, MAX_ROOMS) exactly as the per-room conditions would be.
+        self.static_room_backgrounds = jax.jit(jax.vmap(self._build_static_room_background))(
+            jnp.arange(self.consts.MAX_ROOMS + 1, dtype=jnp.int32))
+        self._hud_strip_h = self._compute_hud_strip_height()
+        # Area blanked in dark rooms without a torch.
+        self._room_area_mask = self.jr.draw_rects(
+            jnp.zeros_like(self.BACKGROUND), jnp.array([[0, 47]]), jnp.array([[160, 149]]), jnp.uint8(1)) == 1
+
         if self.pre_load_rooms:
             room_template_state = self._create_room_geometry_template_state()
             self.room_backgrounds = jnp.stack([
@@ -338,7 +350,8 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
             return load_custom_room(jnp.array(room_id, dtype=jnp.int32), template_state, self.consts)
         return load_room(jnp.array(room_id, dtype=jnp.int32), template_state, self.consts)
     
-    def _build_room_background(self, room_id: int, room_state: MontezumaRevengeState) -> jnp.ndarray:
+    def _build_static_room_background(self, room_id) -> jnp.ndarray:
+        """Room geometry that depends on room_id alone (walls, stamps, holes)."""
         raster = self.jr.create_object_raster(self.BACKGROUND)
 
         room_y = 47
@@ -469,110 +482,96 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
         )
         raster = jax.lax.cond(room_id == 23, lambda r: draw_wall(r, 156, 6, 149, right_wall_color), lambda r: r, raster)
 
-        # Draw ladders as static room geometry.
-        def draw_ladder_accurate(i, r):
+        return raster
+
+    def _build_room_background(self, room_id: int, room_state: MontezumaRevengeState) -> jnp.ndarray:
+        # Everything except ladders and ropes depends on room_id alone and is
+        # precomputed once per room; ladders and ropes still come from the state.
+        in_range = jnp.logical_and(room_id >= 0, room_id < self.consts.MAX_ROOMS)
+        raster = self.static_room_backgrounds[jnp.where(in_range, room_id, self.consts.MAX_ROOMS)]
+        return self._draw_ladders_and_ropes(raster, room_id, room_state)
+
+    def _draw_ladders_and_ropes(self, raster: jnp.ndarray, room_id, room_state: MontezumaRevengeState) -> jnp.ndarray:
+        # Each shape is a full-raster boolean mask (same geometry as the shared
+        # draw_rects/draw_ladders helpers), combined with plain `where`s instead
+        # of per-case branches: under vmap a lax.cond/switch evaluates and
+        # selects every branch's full frame, while elementwise masks fuse.
+        rect_mask = self._rects_mask
+
+        def rung_mask(pos, size):
+            return self._ladder_rungs_mask(pos, size, 2, 5)
+
+        def paint(r, mask, color):
+            return jnp.where(mask, jnp.asarray(color, dtype=r.dtype), r)
+
+        is_layer_2 = jnp.isin(room_id, jnp.array([10, 11, 12, 14]))
+        is_room_orange_ladder = jnp.isin(room_id, jnp.array([28, 30, 31]))
+        ladder_width = 16
+        for i in range(self.consts.MAX_LADDERS_PER_ROOM):
             x = room_state.ladders_x[i]
             top = room_state.ladders_top[i] + 45
             bottom = room_state.ladders_bottom[i] + 47
             bottom = jnp.where(jnp.logical_and(room_id == 4, room_state.ladders_bottom[i] == 130), bottom + 3, bottom)
             bottom = jnp.where(jnp.logical_and(room_id == 23, room_state.ladders_bottom[i] == 150), bottom - 3, bottom)
-            active = room_state.ladders_active[i]
+            active = room_state.ladders_active[i] == 1
 
-            def _draw(raster_in):
-                def render_long_ladder(r_in, l_color, bg_color):
-                    long_top = top - 1
-                    long_height = bottom - long_top
+            # Regular ladder: two rails, then rungs, in one color.
+            rail_pos = jnp.array([[x, top], [x + ladder_width - 4, top]])
+            rail_size = jnp.array([[4, bottom - top], [4, bottom - top]])
+            # The start-room rails and rungs have different scanline phases.
+            # ALE places the first rungs at y=101/144, leaving five empty
+            # rows below the platform, and no rung at the side-ladder feet.
+            rung_top = top + jnp.where(room_id == 4, 6, 4)
+            rung_bottom = jnp.where(
+                jnp.logical_and(room_id == 4, room_state.ladders_bottom[i] == 130),
+                bottom - 3,
+                bottom,
+            )
+            rung_pos = jnp.array([[x, rung_top]])
+            rung_size = jnp.array([[ladder_width, rung_bottom - rung_top]])
+            regular_mask = jnp.logical_or(rect_mask(rail_pos, rail_size), rung_mask(rung_pos, rung_size))
 
-                    bg_pos = jnp.array([[x - 4, long_top]])
-                    bg_size = jnp.array([[24, long_height]])
-                    r_in = self.jr.draw_rects(r_in, bg_pos, bg_size, bg_color)
+            # Long ladder: a background block, then rails and rungs.
+            long_top = top - 1
+            long_height = bottom - long_top
+            long_bg_mask = rect_mask(jnp.array([[x - 4, long_top]]), jnp.array([[24, long_height]]))
+            long_mask = jnp.logical_or(
+                rect_mask(jnp.array([[x, long_top], [x + 16 - 4, long_top]]),
+                          jnp.array([[4, long_height], [4, long_height]])),
+                rung_mask(jnp.array([[x, long_top + 4]]), jnp.array([[16, long_height - 4]])))
 
-                    new_rail_pos = jnp.array([[x, long_top], [x + 16 - 4, long_top]])
-                    new_rail_size = jnp.array([[4, long_height], [4, long_height]])
-                    new_rung_pos = jnp.array([[x, long_top + 4]])
-                    new_rung_size = jnp.array([[16, long_height - 4]])
+            is_long_ladder = jnp.logical_and(jnp.isin(room_id, jnp.array([3, 5])), i == 0)
+            is_long_ladder_l2 = jnp.logical_and(is_layer_2, i == 0)
+            is_small_yellow = jnp.logical_or(
+                jnp.logical_and(room_id == 11, i == 1),
+                jnp.logical_and(room_id == 13, i == 0)
+            )
+            ladder_draw_case = jnp.where(is_layer_2, 1, 0)
+            ladder_draw_case = jnp.where(is_small_yellow, 2, ladder_draw_case)
+            ladder_draw_case = jnp.where(is_long_ladder_l2, 3, ladder_draw_case)
+            ladder_draw_case = jnp.where(is_long_ladder, 4, ladder_draw_case)
+            ladder_draw_case = jnp.where(is_room_orange_ladder, 5, ladder_draw_case)
 
-                    r_in = self.jr.draw_rects(r_in, new_rail_pos, new_rail_size, l_color)
-                    return self.jr.draw_ladders(r_in, new_rung_pos, new_rung_size, 2, 5, l_color)
+            # Cases: regular L1, regular L2, small yellow, long L2, long L1, orange.
+            ladder_color = jnp.array([
+                self.LADDER_ID, self.LADDER_ID_L2, self.YELLOW_LADDER_ID,
+                self.YELLOW_LADDER_ID, self.BLUE_LADDER_ID, self.ORANGE_LADDER_ID,
+            ])[ladder_draw_case]
+            long_bg_color = jnp.where(ladder_draw_case == 3, self.LADDER_ID_L2, self.LADDER_ID)
+            is_long = jnp.logical_or(ladder_draw_case == 3, ladder_draw_case == 4)
 
-                ladder_width = 16
-                rail_pos = jnp.array([[x, top], [x + ladder_width - 4, top]])
-                rail_size = jnp.array([[4, bottom - top], [4, bottom - top]])
-                # The start-room rails and rungs have different scanline phases.
-                # ALE places the first rungs at y=101/144, leaving five empty
-                # rows below the platform, and no rung at the side-ladder feet.
-                rung_top = top + jnp.where(room_id == 4, 6, 4)
-                rung_bottom = jnp.where(
-                    jnp.logical_and(room_id == 4, room_state.ladders_bottom[i] == 130),
-                    bottom - 3,
-                    bottom,
-                )
-                rung_pos = jnp.array([[x, rung_top]])
-                rung_size = jnp.array([[ladder_width, rung_bottom - rung_top]])
+            raster = paint(raster, active & is_long & long_bg_mask, long_bg_color)
+            raster = paint(raster, active & jnp.where(is_long, long_mask, regular_mask), ladder_color)
 
-                def draw_l1(r_in):
-                    r_in = self.jr.draw_rects(r_in, rail_pos, rail_size, self.LADDER_ID)
-                    return self.jr.draw_ladders(r_in, rung_pos, rung_size, 2, 5, self.LADDER_ID)
-
-                def draw_l2(r_in):
-                    r_in = self.jr.draw_rects(r_in, rail_pos, rail_size, self.LADDER_ID_L2)
-                    return self.jr.draw_ladders(r_in, rung_pos, rung_size, 2, 5, self.LADDER_ID_L2)
-
-                def draw_yellow_l2(r_in):
-                    r_in = self.jr.draw_rects(r_in, rail_pos, rail_size, self.YELLOW_LADDER_ID)
-                    return self.jr.draw_ladders(r_in, rung_pos, rung_size, 2, 5, self.YELLOW_LADDER_ID)
-
-                def draw_orange(r_in):
-                    r_in = self.jr.draw_rects(r_in, rail_pos, rail_size, self.ORANGE_LADDER_ID)
-                    return self.jr.draw_ladders(r_in, rung_pos, rung_size, 2, 5, self.ORANGE_LADDER_ID)
-
-                def draw_long(r_in):
-                    return render_long_ladder(r_in, self.BLUE_LADDER_ID, self.LADDER_ID)
-
-                def draw_long_l2(r_in):
-                    return render_long_ladder(r_in, self.YELLOW_LADDER_ID, self.LADDER_ID_L2)
-
-                is_layer_2 = jnp.isin(room_id, jnp.array([10, 11, 12, 14]))
-                is_long_ladder = jnp.logical_and(jnp.isin(room_id, jnp.array([3, 5])), i == 0)
-                is_long_ladder_l2 = jnp.logical_and(jnp.isin(room_id, jnp.array([10, 11, 12, 14])), i == 0)
-                is_small_yellow = jnp.logical_or(
-                    jnp.logical_and(room_id == 11, i == 1),
-                    jnp.logical_and(room_id == 13, i == 0)
-                )
-                is_room_orange_ladder = jnp.isin(room_id, jnp.array([28, 30, 31]))
-
-                ladder_draw_case = jnp.where(is_layer_2, 1, 0)
-                ladder_draw_case = jnp.where(is_small_yellow, 2, ladder_draw_case)
-                ladder_draw_case = jnp.where(is_long_ladder_l2, 3, ladder_draw_case)
-                ladder_draw_case = jnp.where(is_long_ladder, 4, ladder_draw_case)
-                ladder_draw_case = jnp.where(is_room_orange_ladder, 5, ladder_draw_case)
-
-                return jax.lax.switch(
-                    ladder_draw_case,
-                    [draw_l1, draw_l2, draw_yellow_l2, draw_long_l2, draw_long, draw_orange],
-                    raster_in,
-                )
-
-            return jax.lax.cond(active == 1, _draw, lambda r_in: r_in, r)
-
-        raster = jax.lax.fori_loop(0, self.consts.MAX_LADDERS_PER_ROOM, draw_ladder_accurate, raster)
-
-        # Draw ropes as static room geometry.
-        def draw_rope(i, r):
+        widths = rope_widths(room_state)
+        for i in range(self.consts.MAX_ROPES_PER_ROOM):
             x = room_state.ropes_x[i]
             top = room_state.ropes_top[i] + 47
             bottom = room_state.ropes_bottom[i] + 47
-            active = room_state.ropes_active[i]
-
-            def _draw(raster_in):
-                rail_pos = jnp.array([[x, top]])
-                # ALE's start-room rope ends just above the conveyor row.
-                rail_size = jnp.array([[rope_widths(room_state)[i], bottom - top + jnp.where(room_id == 4, 0, 1)]])
-                return self.jr.draw_rects(raster_in, rail_pos, rail_size, self.DOOR_ID)
-
-            return jax.lax.cond(active == 1, _draw, lambda r_in: r_in, r)
-
-        raster = jax.lax.fori_loop(0, self.consts.MAX_ROPES_PER_ROOM, draw_rope, raster)
+            # ALE's start-room rope ends just above the conveyor row.
+            rope_mask = rect_mask(jnp.array([[x, top]]),
+                                  jnp.array([[widths[i], bottom - top + jnp.where(room_id == 4, 0, 1)]]))
+            raster = paint(raster, (room_state.ropes_active[i] == 1) & rope_mask, self.DOOR_ID)
 
         return raster
 
@@ -588,8 +587,17 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
 
     @partial(jax.jit, static_argnums=(0,))
     def render(self, state: MontezumaRevengeState) -> jnp.ndarray:
+        # Under vmap every lax.cond/switch evaluates all branches and selects
+        # between full frames, so draws below avoid branching on state.
+        # A sprite that should not appear is stamped with an all-transparent
+        # mask instead: render_at then writes back the slice it read, which
+        # leaves the frame unchanged.
         # Apply pre-render hook
         state = self._render_hook_pre_render(state)
+        T = self.jr.TRANSPARENT_ID
+
+        def stamp(raster, x, y, mask, visible, **kwargs):
+            return self.jr.render_at(raster, x, y, jnp.where(visible, mask, T), **kwargs)
 
         # Select the precomputed static room background.
         if self.pre_load_rooms:
@@ -599,82 +607,79 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
         background_before_dark = background_raster
         room_y = 47
 
-
-        def clear_room(r_in):
-            room_h = 149
-            room_w = 160
-            pos = jnp.array([[0, room_y]])
-            size = jnp.array([[room_w, room_h]])
-            return self.jr.draw_rects(r_in, pos, size, jnp.uint8(0))
-
         # DARK ROOM LOGIC
         is_dark_room = jnp.isin(state.room_id, jnp.array([25, 26, 27, 28, 29, 30, 31, 32]))
         has_torch = state.inventory[2] == 1
         is_rendered_dark = jnp.logical_and(is_dark_room, jnp.logical_not(has_torch))
-        background_raster = jax.lax.cond(is_rendered_dark, clear_room, lambda rr: rr, background_raster)
+        background_raster = jnp.where(jnp.logical_and(is_rendered_dark, self._room_area_mask),
+                                      jnp.asarray(0, dtype=background_raster.dtype), background_raster)
 
         # Add lava rendering for ROOM_2_3 (room_id 19) and ROOM_3_7 (room_id 31)
-        def _render_lava(background_raster):
-            lava_y_start = 76
-            lava_y_end = 124 # gap ends at 123
-            # scale the coords
-            lava_y_start_scaled = int(self.jr.config.height_scaling * lava_y_start)
-            lava_y_end_scaled = int(self.jr.config.height_scaling * lava_y_end)
-            anim_frame = jnp.mod(state.frame_count // 8, 4)
-            row_indices = jnp.arange(lava_y_end_scaled - lava_y_start_scaled)
-            band_indices = row_indices // 2
-            color_indices = (band_indices // 9) + self.PIT_PATTERN[anim_frame][jnp.mod(band_indices, 9)]
-            band_color_ids = self.PIT_COLOR_IDS[color_indices]
-            lava_width = int(self.jr.config.width_scaling * 160)
-            lava_mask = jnp.tile(band_color_ids[:, None], (1, lava_width))
-            
-            lava_raster = self.jr.render_at(background_raster, 0, room_y + lava_y_start, lava_mask)
-            lava_raster = jnp.where(background_before_dark == 0, lava_raster, background_raster)
-            is_lava_room = jnp.any(state.room_id == jnp.array([19, 31, 27, 29]))
-            background_raster = jax.lax.cond(is_lava_room, lambda r: lava_raster, lambda r: r, background_raster)
-            return background_raster
+        lava_y_start = 76
+        lava_y_end = 124 # gap ends at 123
+        # scale the coords
+        lava_y_start_scaled = int(self.jr.config.height_scaling * lava_y_start)
+        lava_y_end_scaled = int(self.jr.config.height_scaling * lava_y_end)
+        anim_frame = jnp.mod(state.frame_count // 8, 4)
+        row_indices = jnp.arange(lava_y_end_scaled - lava_y_start_scaled)
+        band_indices = row_indices // 2
+        color_indices = (band_indices // 9) + self.PIT_PATTERN[anim_frame][jnp.mod(band_indices, 9)]
+        band_color_ids = self.PIT_COLOR_IDS[color_indices]
+        lava_width = int(self.jr.config.width_scaling * 160)
+        # Equivalent to render_at(background, 0, room_y + lava_y_start, <band
+        # colors tiled to lava_width>), computed per pixel: same scaled start,
+        # same clamping into the raster.
+        lava_h = lava_y_end_scaled - lava_y_start_scaled
+        raster_h, raster_w = background_raster.shape[:2]
+        lava_y = jnp.int32(room_y + lava_y_start)
+        if self.jr.config.width_scaling == 1.0 and self.jr.config.height_scaling == 1.0:
+            lava_top = lava_y
+        else:
+            lava_top = jnp.round(lava_y * self.jr.config.height_scaling).astype(jnp.int32)
+        lava_top = jnp.clip(lava_top, 0, raster_h - lava_h)
+        lava_left = max(0, min(0, raster_w - lava_width))
+        lava_rows = jnp.arange(raster_h)
+        in_lava_rows = (lava_rows >= lava_top) & (lava_rows < lava_top + lava_h)
+        row_color = band_color_ids[jnp.clip(lava_rows - lava_top, 0, lava_h - 1)]
+        lava_cols = jnp.arange(raster_w)
+        in_lava_cols = (lava_cols >= lava_left) & (lava_cols < lava_left + lava_width)
+        lava_pixel = ((in_lava_rows & (row_color != self.jr.TRANSPARENT_ID))[:, None] & in_lava_cols[None, :])
+        lava_raster = jnp.where(lava_pixel, row_color.astype(background_raster.dtype)[:, None], background_raster)
+        is_lava_room = jnp.any(state.room_id == jnp.array([19, 31, 27, 29]))
+        raster = jnp.where(jnp.logical_and(is_lava_room, background_before_dark == 0),
+                           lava_raster, background_raster)
 
-        raster = jax.lax.cond(jnp.any(state.room_id == jnp.array([19, 27, 29, 31])), _render_lava, lambda r: r, background_raster) 
-
-        def _draw_lasers(raster):
-            # Draw Lasers - vectorized to draw all lasers at once
-            laser_active_now = jnp.logical_or(state.level == 2,
-                jnp.logical_and(jnp.greater_equal(state.laser_cycle, 0), jnp.less(state.laser_cycle, 92)))
-            laser_offset = jnp.mod(state.laser_cycle, 4)
-            
-            # Compute stripe j values (40 pixels high, 4-pixel spacing with offset)
-            start_j = jnp.mod(4 - laser_offset, 4) - 4
-            k_idx = jnp.arange(11)
-            j_vals = start_j + k_idx * 4  # shape: (11,)
-            
-            # Broadcast laser positions and active states across all lasers and stripes
-            # Shape: (MAX_LASERS_PER_ROOM, 11)
-            x_per_laser = jnp.tile(state.lasers_x[:, None], (1, 11))
-            j_vals_per_laser = jnp.tile(j_vals[None, :], (self.consts.MAX_LASERS_PER_ROOM, 1))
-            active_per_laser = jnp.tile(
-                jnp.logical_and(state.lasers_active == 1, laser_active_now)[:, None],
-                (1, 11)
-            )
-            
-            # Check validity: stripe within [0, 40) range AND laser is active
-            valid = jnp.logical_and(
-                jnp.logical_and(j_vals_per_laser >= 0, j_vals_per_laser < 40),
-                active_per_laser
-            )
-            
-            # Build positions and sizes
-            pos_x = jnp.where(valid, x_per_laser, -1)
-            pos_y = jnp.where(valid, 54 + j_vals_per_laser, -1)
-            sizes = jnp.where(valid, 4, 1)
-            
-            # Flatten all positions and draw in one call
-            pos_flat = jnp.stack([pos_x.flatten(), pos_y.flatten()], axis=-1)
-            size_flat = jnp.stack([sizes.flatten(), jnp.ones_like(sizes.flatten())], axis=-1)
-
-            raster = self.jr.draw_rects(raster, pos_flat, size_flat, self.LASER_ID)
-            return raster
-
-        raster = jax.lax.cond(jnp.any(state.lasers_active == 1), lambda r: _draw_lasers(r), lambda r: r, raster)
+        # Draw Lasers - vectorized to draw all lasers at once
+        laser_active_now = jnp.logical_or(state.level == 2,
+            jnp.logical_and(jnp.greater_equal(state.laser_cycle, 0), jnp.less(state.laser_cycle, 92)))
+        laser_offset = jnp.mod(state.laser_cycle, 4)
+        # Compute stripe j values (40 pixels high, 4-pixel spacing with offset)
+        start_j = jnp.mod(4 - laser_offset, 4) - 4
+        k_idx = jnp.arange(11)
+        j_vals = start_j + k_idx * 4  # shape: (11,)
+        # Broadcast laser positions and active states across all lasers and stripes
+        # Shape: (MAX_LASERS_PER_ROOM, 11)
+        x_per_laser = jnp.tile(state.lasers_x[:, None], (1, 11))
+        j_vals_per_laser = jnp.tile(j_vals[None, :], (self.consts.MAX_LASERS_PER_ROOM, 1))
+        active_per_laser = jnp.tile(
+            jnp.logical_and(state.lasers_active == 1, laser_active_now)[:, None],
+            (1, 11)
+        )
+        # Check validity: stripe within [0, 40) range AND laser is active
+        valid = jnp.logical_and(
+            jnp.logical_and(j_vals_per_laser >= 0, j_vals_per_laser < 40),
+            active_per_laser
+        )
+        # Build positions and sizes
+        pos_x = jnp.where(valid, x_per_laser, -1)
+        pos_y = jnp.where(valid, 54 + j_vals_per_laser, -1)
+        sizes = jnp.where(valid, 4, 1)
+        # Flatten all positions and draw in one call
+        pos_flat = jnp.stack([pos_x.flatten(), pos_y.flatten()], axis=-1)
+        size_flat = jnp.stack([sizes.flatten(), jnp.ones_like(sizes.flatten())], axis=-1)
+        laser_mask = self._rects_mask(pos_flat, size_flat)
+        raster = jnp.where(jnp.logical_and(jnp.any(state.lasers_active == 1), laser_mask),
+                           jnp.asarray(self.LASER_ID, dtype=raster.dtype), raster)
 
         # Draw Platforms
         # Pre-compute room state checks (same for all platforms in this frame)
@@ -685,78 +690,28 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
         p_color = jax.lax.select(is_layer_2_room, self.LEVEL2_PLATFORM_ID, self.LADDER_ID_L2)
         p_color = jax.lax.select(is_deep_blue_room, self.DEEP_BLUE_PLATFORM_ID, p_color)
         anim_idx_platform = (state.frame_count // 8) % 2
-        
-        def render_platform(i, raster):
+
+        # Pit-room tile, repeated horizontally (up to 12 tiles).
+        pit_tile = self.SHAPE_MASKS["pitroom_dropout_floor"][anim_idx_platform]
+        pit_tile = jnp.concatenate([pit_tile, pit_tile[0:1, :]], axis=0)
+        pit_tile = jnp.where(pit_tile != T, p_color, T)
+        pit_tile_w = pit_tile.shape[1]
+        pit_total = jnp.tile(pit_tile, (1, 12))
+        pit_x_indices = jnp.arange(pit_total.shape[1])
+        # Single dropout-floor sprite for other rooms.
+        other_tile = self.SHAPE_MASKS["dropout_floor"][anim_idx_platform]
+        other_tile = jnp.where(other_tile != T, p_color, T)
+        other_tile_w = other_tile.shape[1]
+        other_x_indices = jnp.arange(other_tile.shape[1])
+
+        for i in range(self.consts.MAX_PLATFORMS_PER_ROOM):
             is_active = jnp.logical_and(state.platforms_active[i] == 1, platform_active_now)
-
-            def _draw_pit(r):
-                # 1. Prepare and scale the base tile
-                mask = self.SHAPE_MASKS["pitroom_dropout_floor"][anim_idx_platform]
-                mask = jnp.concatenate([mask, mask[0:1, :]], axis=0)
-                mask = jnp.where(mask != self.jr.TRANSPARENT_ID, p_color, self.jr.TRANSPARENT_ID)
-
-                # 2. Get the dimensions AFTER scaling
-                # These are concrete values to JAX during tracing if MAX_TILES is an int
-                MAX_TILES = 12
-                tile_h, tile_w = mask.shape 
-
-                # 3. Tile horizontally
-                total_mask = jnp.tile(mask, (1, MAX_TILES))
-                
-                # 4. Calculate dynamic visibility based on current mask width
-                # We find how many original 8px tiles fit, then multiply by current tile_w
-                num_tiles = state.platforms_width[i] // 8
-                actual_width_px = num_tiles * tile_w
-                
-                # Use total_mask.shape[1] to guarantee the indices match the array width
-                x_indices = jnp.arange(total_mask.shape[1])
-                is_visible = x_indices < actual_width_px
-                
-                # 5. Mask and Render
-                full_mask = jnp.where(is_visible[None, :], total_mask, self.jr.TRANSPARENT_ID)
-
-                return self.jr.render_at(r, state.platforms_x[i], state.platforms_y[i] + 47, full_mask)
-
-            def _draw_other(r):
-                # 1. Prepare and scale the base tile
-                mask = self.SHAPE_MASKS["dropout_floor"][anim_idx_platform]
-                mask = jnp.where(mask != self.jr.TRANSPARENT_ID, p_color, self.jr.TRANSPARENT_ID)
-
-                # 2. Setup Static Dimensions
-                # Based on your previous code, max width seems to be 12 tiles
-                tile_h, tile_w = mask.shape
-
-                # 3. Calculate Dynamic Visibility
-                # Original tile width was 12. We find how many tiles, then map to scaled width.
-                num_tiles = state.platforms_width[i] // 12
-                actual_width_px = num_tiles * tile_w
-                
-                # Create the x-axis index mask
-                x_indices = jnp.arange(mask.shape[1])
-                is_visible = x_indices < actual_width_px
-                
-                # Mask out the inactive tiles
-                full_mask = jnp.where(is_visible[None, :], mask, self.jr.TRANSPARENT_ID)
-                # 4. Render in one shot
-                return self.jr.render_at(r, state.platforms_x[i], state.platforms_y[i] + 47, full_mask)
-
-            def _draw_active(r):
-                return jax.lax.cond(is_pit_room, _draw_pit, _draw_other, r)
-
-            return jax.lax.cond(
-                is_active,
-                _draw_active,
-                lambda r: r,
-                raster
-            )
-        
-        raster = jax.lax.cond(
-            jnp.any(state.platforms_active == 1),
-            lambda r: jax.lax.fori_loop(0, self.consts.MAX_PLATFORMS_PER_ROOM, render_platform, r),
-            lambda r: r,
-            raster
-        )
-
+            px, py = state.platforms_x[i], state.platforms_y[i] + 47
+            # Original tiles are 8px (pit) / 12px (other) wide, mapped to the scaled tile width.
+            pit_mask = jnp.where((pit_x_indices < (state.platforms_width[i] // 8) * pit_tile_w)[None, :], pit_total, T)
+            other_mask = jnp.where((other_x_indices < (state.platforms_width[i] // 12) * other_tile_w)[None, :], other_tile, T)
+            raster = stamp(raster, px, py, pit_mask, jnp.logical_and(is_active, is_pit_room))
+            raster = stamp(raster, px, py, other_mask, jnp.logical_and(is_active, jnp.logical_not(is_pit_room)))
 
         # Draw Conveyors
         # Pre-compute room state check and animation (same for all conveyors in this frame)
@@ -765,30 +720,16 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
         c_color = jax.lax.select(is_layer_2, self.LADDER_ID_L2, self.LADDER_ID)
         base_mask = self.SHAPE_MASKS["conveyor"]
         conveyor_mask = jnp.where(
-            base_mask != self.jr.TRANSPARENT_ID,
+            base_mask != T,
             jnp.asarray(c_color, dtype=base_mask.dtype),
-            jnp.asarray(self.jr.TRANSPARENT_ID, dtype=base_mask.dtype),
+            jnp.asarray(T, dtype=base_mask.dtype),
         )
-        
-        def render_conveyor_body(i, raster):
+        for i in range(self.consts.MAX_CONVEYORS_PER_ROOM):
             # The conveyor graphic begins one row below its collision surface
             # in the start room; otherwise it obscures the ladder's last row.
-            conveyor_y = state.conveyors_y[i] + 47
-            return jax.lax.cond(
-                state.conveyors_active[i] == 1,
-                lambda r: self.jr.render_at(r, state.conveyors_x[i], conveyor_y, conveyor_mask, flip_vertical=anim_idx),
-                lambda r: r,
-                raster
-            )
-        
-        raster = jax.lax.cond(
-            jnp.any(state.conveyors_active == 1),
-            # _render_conveyor,
-            lambda r: jax.lax.fori_loop(0, self.consts.MAX_CONVEYORS_PER_ROOM, render_conveyor_body, raster),
-            lambda r: r,
-            raster
-        )
-        
+            raster = stamp(raster, state.conveyors_x[i], state.conveyors_y[i] + 47, conveyor_mask,
+                           state.conveyors_active[i] == 1, flip_vertical=anim_idx)
+
         # Recolor geometry only. Player/enemy/item sprites and the HUD retain
         # their own palette, and collision masks never depend on this lookup.
         if not self.consts.CUSTOM_ROOMS:
@@ -796,54 +737,43 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
             raster = color_map[raster]
 
         # Draw Items
-        def render_item(i, raster):
+        # Animate torch with two sprites, alternating every 8 frames
+        item_masks = (self.SHAPE_MASKS['key'], self.SHAPE_MASKS['gem'], self.SHAPE_MASKS['amulet'],
+                      self.SHAPE_MASKS['sword'], self.SHAPE_MASKS['torch'][jnp.mod(state.frame_count // 8, 2)])
+        for i in range(self.consts.MAX_ITEMS_PER_ROOM):
             x = state.items_x[i]
             y = state.items_y[i] + 47
-            
+
             is_bonus_gem = jnp.logical_and(state.room_id == 24, state.items_type[i] == 1)
             is_flicker_off = jnp.logical_and(is_bonus_gem, jnp.mod(state.frame_count, 2) == 0)
             should_render = jnp.logical_and(state.items_active[i] == 1, jnp.logical_not(is_flicker_off))
-            
+
             # Hide gems/coins (type 1) if in a dark room without a torch
             is_hidden_gem = jnp.logical_and(state.items_type[i] == 1, is_rendered_dark)
             should_render = jnp.logical_and(should_render, jnp.logical_not(is_hidden_gem))
-            
-            def render_key(r): return self.jr.render_at(r, x, y, self.SHAPE_MASKS['key'])
-            def render_gem(r): return self.jr.render_at(r, x, y, self.SHAPE_MASKS['gem'])
-            def render_amulet(r): return self.jr.render_at(r, x, y, self.SHAPE_MASKS['amulet'])
-            def render_sword(r): return self.jr.render_at(r, x, y, self.SHAPE_MASKS['sword'])
-            def render_torch(r): 
-                # Animate torch with two sprites, alternating every 8 frames
-                anim_idx = jnp.mod(state.frame_count // 8, 2)
-                return self.jr.render_at(r, x, y, self.SHAPE_MASKS['torch'][anim_idx])
-            
-            return jax.lax.cond(
-                should_render,
-                lambda r: jax.lax.switch(state.items_type[i], [
-                    render_key, render_gem, render_amulet, render_sword, render_torch
-                ], r),
-                lambda r: r,
-                raster
-            )
-        raster = jax.lax.fori_loop(0, self.consts.MAX_ITEMS_PER_ROOM, render_item, raster)
+
+            # Item type: key, gem, amulet, sword, torch (clamped like lax.switch).
+            item_type = jnp.clip(state.items_type[i], 0, len(item_masks) - 1)
+            for type_idx, mask in enumerate(item_masks):
+                raster = stamp(raster, x, y, mask, jnp.logical_and(should_render, item_type == type_idx))
 
         # Draw Doors
-        def render_door(i, raster):
-            mask = self.SHAPE_MASKS["door"]
+        for i in range(self.consts.MAX_DOORS_PER_ROOM):
             is_active = jnp.logical_and(state.doors_active[i] == 1, jnp.logical_not(is_rendered_dark))
             # The start-room door bars occupy the inner half of each opening.
             door_inset = jnp.where(state.doors_x[i] < self.consts.WIDTH // 2, 4, -4)
             door_x = state.doors_x[i] + jnp.where(state.room_id == 4, door_inset, 0)
-            return jax.lax.cond(
-                is_active,
-                lambda r: self.jr.render_at(r, door_x, state.doors_y[i] + 47, mask),
-                lambda r: r,
-                raster
-            )
-        raster = jax.lax.fori_loop(0, self.consts.MAX_DOORS_PER_ROOM, render_door, raster)
-        
+            raster = stamp(raster, door_x, state.doors_y[i] + 47, self.SHAPE_MASKS["door"], is_active)
+
         # Draw Enemies
-        def render_enemy(i, raster):
+        bounce_offsets = enemy_bounce_offsets(state, self.consts)
+        # Neutralize (gray out) enemies if amulet is active
+        is_neutralized = state.amulet_time > 0
+
+        def gray_out(mask):
+            return jnp.where(mask != T, self.GRAY_ID, T)
+
+        for i in range(self.consts.MAX_ENEMIES_PER_ROOM):
             anim_idx = jax.lax.select(state.enemies_bouncing[i] == 1, 0, jnp.mod(state.enemies_x[i], 16))
             # Native ALE room-4 traces rotate the left-moving skull by one
             # sprite every two horizontal pixels (x=90/89: 8, x=88/87: 7).
@@ -858,65 +788,40 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
                 jnp.mod(jnp.floor_divide(state.enemies_x[i] + 1, 2) + 11, 16),
                 anim_idx,
             )
-            bounce_offset = enemy_bounce_offsets(state, self.consts)[i]
 
             spider_anim = jnp.mod(jnp.floor_divide(state.frame_count, 7), 2)
-            spider_mask = jax.lax.cond(
-                spider_anim == 1,
-                lambda _: jnp.flip(self.SHAPE_MASKS["spider"], axis=1),
-                lambda _: self.SHAPE_MASKS["spider"],
-                None
-            )
+            spider_mask = jnp.where(spider_anim == 1,
+                jnp.flip(self.SHAPE_MASKS["spider"], axis=1), self.SHAPE_MASKS["spider"])
 
             snake_anim = jnp.mod(jnp.floor_divide(state.frame_count, 7), 2)
             base_snake_mask = self.SHAPE_MASKS["snake"][snake_anim]
-            snake_mask = jax.lax.cond(
-                state.enemies_direction[i] == -1,
-                lambda _: jnp.flip(base_snake_mask, axis=1),
-                lambda _: base_snake_mask,
-                None
-            )
-            
+            snake_mask = jnp.where(state.enemies_direction[i] == -1,
+                jnp.flip(base_snake_mask, axis=1), base_snake_mask)
+
             skull_mask = self.SHAPE_MASKS["skull"][jnp.where(state.enemies_bouncing[i] == 1, 0, anim_idx)]
             skull_mask = jnp.where(jnp.logical_and(state.level == 2, state.room_id == 3),
-                skull_mask.at[-1, :].set(self.jr.TRANSPARENT_ID), skull_mask)
+                skull_mask.at[-1, :].set(T), skull_mask)
             native_rolling = jnp.logical_and(state.level == 2,
                 jnp.logical_and(i == 0, jnp.isin(state.room_id, jnp.array([4,12,27]))))
             skull_mask = jnp.where(native_rolling,
                 self.SHAPE_MASKS["skull"][state.rolling_skull_phase], skull_mask)
-            skull_mask = jax.lax.cond(jnp.logical_and(native_rolling, state.native_rolling_direction < 0),
-                lambda: jnp.flip(skull_mask, axis=1), lambda: skull_mask)
-            
-            # Neutralize (gray out) enemies if amulet is active
-            is_neutralized = state.amulet_time > 0
-            
-            def gray_out(mask):
-                return jnp.where(mask != self.jr.TRANSPARENT_ID, self.GRAY_ID, self.jr.TRANSPARENT_ID)
-            
+            skull_mask = jnp.where(jnp.logical_and(native_rolling, state.native_rolling_direction < 0),
+                jnp.flip(skull_mask, axis=1), skull_mask)
+
             spider_mask = jax.lax.select(is_neutralized, gray_out(spider_mask).astype(spider_mask.dtype), spider_mask)
             snake_mask = jax.lax.select(is_neutralized, gray_out(snake_mask).astype(snake_mask.dtype), snake_mask)
             skull_mask = jax.lax.select(is_neutralized, gray_out(skull_mask).astype(skull_mask.dtype), skull_mask)
 
-            def _render_active(r):
-                return jax.lax.cond(
-                    state.enemies_type[i] == 3,
-                    lambda r_in: self.jr.render_at(r_in, state.enemies_x[i], state.enemies_y[i] + 47 - bounce_offset, spider_mask),
-                    lambda r_in: jax.lax.cond(
-                        state.enemies_type[i] == 4,
-                        lambda rr: self.jr.render_at(rr, state.enemies_x[i], state.enemies_y[i] + 47 - bounce_offset, snake_mask),
-                        lambda rr: self.jr.render_at(rr, state.enemies_x[i], state.enemies_y[i] + 47 - bounce_offset, skull_mask),
-                        r_in
-                    ),
-                    r
-                )
-            return jax.lax.cond(
-                jnp.logical_and(state.enemies_active[i] == 1, state.transition_pending == 0),
-                _render_active,
-                lambda r: r,
-                raster
-            )
-        raster = jax.lax.fori_loop(0, self.consts.MAX_ENEMIES_PER_ROOM, render_enemy, raster)
-        
+            visible = jnp.logical_and(state.enemies_active[i] == 1, state.transition_pending == 0)
+            ex = state.enemies_x[i]
+            ey = state.enemies_y[i] + 47 - bounce_offsets[i]
+            is_spider = state.enemies_type[i] == 3
+            is_snake = state.enemies_type[i] == 4
+            raster = stamp(raster, ex, ey, spider_mask, jnp.logical_and(visible, is_spider))
+            raster = stamp(raster, ex, ey, snake_mask, jnp.logical_and(visible, is_snake))
+            raster = stamp(raster, ex, ey, skull_mask,
+                           jnp.logical_and(visible, jnp.logical_not(jnp.logical_or(is_spider, is_snake))))
+
         # Draw Player
         is_walking = jnp.logical_and(state.player_vx != 0, jnp.logical_and(state.is_climbing == 0, jnp.logical_and(state.is_jumping == 0, state.is_falling == 0)))
         is_laddering = jnp.logical_and(state.is_climbing == 1, state.last_rope == -1)
@@ -996,6 +901,12 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
             state.render_player_y + pose_y_offset, render_y)
         raster = self.jr.render_at(raster, render_x, render_y + 47, player_mask, flip_horizontal=flip_player)
 
+        # The HUD (score, lives, inventory) is drawn on the top strip of rows,
+        # which fully contains every HUD sprite, and written back once. Each
+        # stamp then copies a strip instead of the whole frame.
+        full_raster = raster
+        raster = full_raster[:self._hud_strip_h]
+
         # Render Score
         score = state.score
 
@@ -1037,55 +948,143 @@ class MontezumaRevengeRenderer(JAXGameRenderer):
         raster = render_digit(raster, 5, ones_sprite_index)
 
         # Render Lives
-        def render_life(i, raster):
-            mask = self.SHAPE_MASKS["life"]
-            x = self.consts.ITEMBAR_LIFES_STARTING_X + i * (mask.shape[1] + 1)
-            y = self.consts.LIFES_STARTING_Y
-            return self.jr.render_at(raster, x, y, mask)
+        life_mask = self.SHAPE_MASKS["life"]
+        life_spacing = life_mask.shape[1] + 1
+        for i in range(self._hud_slot_count(self.consts.ITEMBAR_LIFES_STARTING_X, life_spacing, life_mask)):
+            x = self.consts.ITEMBAR_LIFES_STARTING_X + i * life_spacing
+            raster = stamp(raster, x, self.consts.LIFES_STARTING_Y, life_mask, i < state.lives)
 
-        raster = jax.lax.fori_loop(0, state.lives, render_life, raster)
-
-        # Render Inventory (Keys)
-        def render_key(i, raster):
-            mask = self.SHAPE_MASKS["key"]
+        # Render Inventory (Keys), then swords after the keys
+        key_mask = self.SHAPE_MASKS["key"]
+        for i in range(self._hud_slot_count(self.consts.ITEMBAR_LIFES_STARTING_X, 8, key_mask)):
             x = self.consts.ITEMBAR_LIFES_STARTING_X + i * 8
-            y = self.consts.ITEMBAR_STARTING_Y
-            return self.jr.render_at(raster, x, y, mask)
-            
-        raster = jax.lax.fori_loop(0, state.inventory[0], render_key, raster)
+            raster = stamp(raster, x, self.consts.ITEMBAR_STARTING_Y, key_mask, i < state.inventory[0])
 
-        # Render Sword
-        def render_sword(i, raster_in):
-             offset = state.inventory[0] + i
-             mask = self.SHAPE_MASKS["sword"]
-             x = self.consts.ITEMBAR_LIFES_STARTING_X + offset * 8
-             y = self.consts.ITEMBAR_STARTING_Y
-             return self.jr.render_at(raster_in, x, y, mask)
-        
-        raster = jax.lax.fori_loop(0, state.inventory[1], render_sword, raster)
-        
+        sword_mask = self.SHAPE_MASKS["sword"]
+        for i in range(self._hud_slot_count(self.consts.ITEMBAR_LIFES_STARTING_X, 8, sword_mask)):
+            offset = state.inventory[0] + i
+            x = self.consts.ITEMBAR_LIFES_STARTING_X + offset * 8
+            raster = stamp(raster, x, self.consts.ITEMBAR_STARTING_Y, sword_mask, i < state.inventory[1])
+
         # Render Torch
-        def render_torch(raster_in):
-             offset = state.inventory[0] + state.inventory[1]
-             # Use only the first sprite (torch_1) for HUD display
-             mask = self.SHAPE_MASKS["torch"][0]
-             x = self.consts.ITEMBAR_LIFES_STARTING_X + offset * 8
-             y = self.consts.ITEMBAR_STARTING_Y
-             return self.jr.render_at(raster_in, x, y, mask)
-             
-        raster = jax.lax.cond(state.inventory[2] == 1, render_torch, lambda r: r, raster)
+        # Use only the first sprite (torch_1) for HUD display
+        torch_offset = state.inventory[0] + state.inventory[1]
+        raster = stamp(raster, self.consts.ITEMBAR_LIFES_STARTING_X + torch_offset * 8, self.consts.ITEMBAR_STARTING_Y,
+                       self.SHAPE_MASKS["torch"][0], state.inventory[2] == 1)
 
         # Render Amulet
-        def render_amulet(raster_in):
-             offset = state.inventory[0] + state.inventory[1] + state.inventory[2]
-             mask = self.SHAPE_MASKS["amulet"]
-             x = self.consts.ITEMBAR_LIFES_STARTING_X + offset * 8
-             y = self.consts.ITEMBAR_STARTING_Y
-             return self.jr.render_at(raster_in, x, y, mask)
-             
-        raster = jax.lax.cond(state.inventory[3] == 1, render_amulet, lambda r: r, raster)
+        amulet_offset = state.inventory[0] + state.inventory[1] + state.inventory[2]
+        raster = stamp(raster, self.consts.ITEMBAR_LIFES_STARTING_X + amulet_offset * 8, self.consts.ITEMBAR_STARTING_Y,
+                       self.SHAPE_MASKS["amulet"], state.inventory[3] == 1)
+
+        raster = full_raster.at[:self._hud_strip_h].set(raster)
 
         # Apply post-ui hook
         raster = self._render_hook_post_ui(raster, state)
 
         return self.jr.render_from_palette(raster, self.PALETTE) 
+
+    def _scaled_rects(self, positions, sizes):
+        """Per-rectangle row and column masks with draw_rects' scaling and hiding rule."""
+        width_scale = self.config.width_scaling
+        height_scale = self.config.height_scaling
+        pos_scaled = jnp.stack([
+            jnp.round(positions[:, 0] * width_scale),
+            jnp.round(positions[:, 1] * height_scale),
+        ], axis=1).astype(jnp.int32)
+        size_scaled = jnp.stack([
+            jnp.maximum(1, jnp.round(sizes[:, 0] * width_scale)),
+            jnp.maximum(1, jnp.round(sizes[:, 1] * height_scale)),
+        ], axis=1).astype(jnp.int32)
+        height, width = self.BACKGROUND.shape[:2]
+        xs = jnp.arange(width)[None, :]
+        ys = jnp.arange(height)[None, :]
+        should_draw = (pos_scaled[:, 0] != -1)[:, None]
+        cols = (xs >= pos_scaled[:, 0:1]) & (xs < pos_scaled[:, 0:1] + size_scaled[:, 0:1])
+        rows = (ys >= pos_scaled[:, 1:2]) & (ys < pos_scaled[:, 1:2] + size_scaled[:, 1:2]) & should_draw
+        return rows, cols
+
+    @staticmethod
+    def _union_of_products(rows, cols):
+        """OR over rectangles of rows[r, :, None] & cols[r, None, :], as an (H, W) mask.
+
+        Written as elementwise ops on broadcast row/column vectors so XLA fuses
+        it into the consuming `where` instead of building one frame per rectangle.
+        """
+        num_rects = rows.shape[0]
+        if num_rects <= 4:
+            mask = rows[0][:, None] & cols[0][None, :]
+            for r in range(1, num_rects):
+                mask = mask | (rows[r][:, None] & cols[r][None, :])
+            return mask
+        # Many rectangles: pack rectangle membership into 32-bit words per row
+        # and per column; a pixel is covered iff its row and column words share a bit.
+        words = -(-num_rects // 32)
+        pad = words * 32 - num_rects
+        bit = jnp.left_shift(jnp.uint32(1), jnp.arange(32, dtype=jnp.uint32))
+
+        def pack(m):
+            m = jnp.pad(m, ((0, pad), (0, 0))).reshape(words, 32, -1).astype(jnp.uint32)
+            return jnp.sum(m * bit[None, :, None], axis=1, dtype=jnp.uint32)
+
+        row_bits, col_bits = pack(rows), pack(cols)
+        mask = (row_bits[0][:, None] & col_bits[0][None, :]) != 0
+        for k in range(1, words):
+            mask = mask | ((row_bits[k][:, None] & col_bits[k][None, :]) != 0)
+        return mask
+
+    def _rects_mask(self, positions, sizes):
+        """Pixels that jr.draw_rects(raster, positions, sizes, c) would set to c."""
+        return self._union_of_products(*self._scaled_rects(positions, sizes))
+
+    def _ladder_rungs_mask(self, positions, sizes, rung_height: int, space_height: int):
+        """Pixels that jr.draw_ladders(raster, positions, sizes, rung_height, space_height, c) would set."""
+        height_scale = self.config.height_scaling
+        width_scale = self.config.width_scaling
+        pos_scaled = jnp.round(positions * jnp.array([width_scale, height_scale])).astype(jnp.int32)
+        size_scaled = jnp.round(sizes * jnp.array([width_scale, height_scale])).astype(jnp.int32)
+        rung_scaled = int(max(1, round(rung_height * height_scale)))
+        space_scaled = int(max(0, round(space_height * height_scale)))
+        pattern_height = rung_scaled + space_scaled
+        height, width = self.BACKGROUND.shape[:2]
+        xs = jnp.arange(width)[None, :]
+        ys = jnp.arange(height)[None, :]
+        y_start = pos_scaled[:, 1:2]
+        should_draw = (pos_scaled[:, 0] != -1)[:, None]
+        cols = (xs >= pos_scaled[:, 0:1]) & (xs < pos_scaled[:, 0:1] + size_scaled[:, 0:1])
+        rows = ((ys >= y_start) & (ys < y_start + size_scaled[:, 1:2])
+                & (((ys - y_start) % pattern_height) < rung_scaled) & should_draw)
+        return self._union_of_products(rows, cols)
+
+    def _compute_hud_strip_height(self) -> int:
+        """Rows from the top that contain every HUD sprite (score, lives, inventory)."""
+        height_scale = float(self.config.height_scaling)
+
+        def scaled_y(y):
+            if self.config.width_scaling == 1.0 and self.config.height_scaling == 1.0:
+                return y
+            return int(np.round(np.float32(y) * np.float32(height_scale)))
+
+        item_h = max(int(self.SHAPE_MASKS[name].shape[-2]) for name in ("key", "sword", "torch", "amulet"))
+        bottom = max(scaled_y(self.consts.SCORE_Y) + int(self.digit_masks.shape[1]),
+                     scaled_y(self.consts.LIFES_STARTING_Y) + int(self.SHAPE_MASKS["life"].shape[0]),
+                     scaled_y(self.consts.ITEMBAR_STARTING_Y) + item_h)
+        # One spare row covers float rounding of the scaled y.
+        return min(int(self.BACKGROUND.shape[0]), bottom + 1)
+
+    def _hud_slot_count(self, start_x: int, spacing: int, mask: jnp.ndarray) -> int:
+        """Static number of HUD icon slots that can differ on screen.
+
+        render_at clamps a sprite into the raster, so every icon whose left
+        edge is at or past `width - sprite_width` lands on the same pixels.
+        Slots beyond the first such one repeat that draw exactly, so looping
+        up to it matches a loop over the (unbounded) count for counts >= 0.
+        """
+        raster_w = self.BACKGROUND.shape[1]
+        limit = raster_w - mask.shape[1]
+        scale = float(self.config.width_scaling)
+        i = 0
+        # One extra unit of margin covers float rounding of the scaled x.
+        while (start_x + i * spacing) * scale < limit + 1:
+            i += 1
+        return i + 1
