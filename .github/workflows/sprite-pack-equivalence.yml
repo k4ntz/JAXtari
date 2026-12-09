@@ -1,0 +1,144 @@
+# .github/workflows/sprite-pack-equivalence.yml
+# Steps every game with the ROM pack and with the alternative pack (same seed,
+# same actions) and requires identical game states. Catches game logic that
+# reads sprite files (collision maps, hitbox shapes, exact colours) changing
+# behaviour under the alternative pack.
+name: Sprite pack equivalence
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # weekly, Monday 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "Optional comma-separated games (e.g. airraid,alien). Empty: all games."
+        required: false
+        default: ""
+        type: string
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sprite-pack-equivalence-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PACK_HOME: /home/runner/sprite-pack-homes
+  GAMES_PER_JOB: 12
+
+jobs:
+  prepare:
+    # On PRs only when the `sprite-packs` label is (or was just) set.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'sprite-packs') ||
+      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'sprite-packs'))
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.chunks.outputs.chunks }}
+      cache_key: ${{ steps.key.outputs.cache_key }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache key from the pinned pack checksums
+        id: key
+        run: |
+          ROM=$(sed -n 's/^DEFAULT_SPRITES_SHA256 = "\([0-9a-f]*\)"/\1/p' src/jaxtari/install_sprites.py)
+          ALT=$(sed -n 's/^DEFAULT_ALT_SPRITES_SHA256 = "\([0-9a-f]*\)"/\1/p' src/jaxtari/install_sprites.py)
+          test -n "$ROM" && test -n "$ALT"
+          echo "cache_key=sprite-pack-homes-${ROM:0:16}-${ALT:0:16}" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: Split games into chunks
+        id: chunks
+        env:
+          GAMES_INPUT: ${{ inputs.games }}
+        run: |
+          if [[ -n "$GAMES_INPUT" ]]; then
+            GAMES=$(echo "$GAMES_INPUT" | tr ',' '\n' | sed 's/ //g' | sed '/^$/d')
+          else
+            GAMES=$(ls src/jaxtari/games/jax_*.py | sed -e 's|.*/jax_||' -e 's|\.py$||' | sort)
+          fi
+          CHUNKS=$(echo "$GAMES" | paste -sd' ' | xargs -n "$GAMES_PER_JOB" | tr ' ' ',' | jq -R . | jq -cs .)
+          echo "$CHUNKS"
+          echo "chunks=$CHUNKS" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+  packs:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore installed packs
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PACK_HOME }}
+          key: ${{ needs.prepare.outputs.cache_key }}
+
+      - name: Set up Python
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install both packs (checksums verified by the installer)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          . .venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -e .
+          export JAXTARI_SKIP_SPRITE_UPDATE=1
+          XDG_DATA_HOME="$PACK_HOME/rom" JAXTARI_CONFIRM_OWNERSHIP=1 install-sprites
+          XDG_DATA_HOME="$PACK_HOME/alt" python -c \
+            "from jaxtari.install_sprites import download_and_extract; download_and_extract(accepted_ownership=False)"
+          ls -A "$PACK_HOME/rom/jaxtari" "$PACK_HOME/alt/jaxtari"
+        shell: bash
+
+  compare:
+    needs: [prepare, packs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        games: ${{ fromJSON(needs.prepare.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Restore installed packs
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.PACK_HOME }}
+          key: ${{ needs.prepare.outputs.cache_key }}
+          fail-on-cache-miss: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Create venv & install package
+        run: |
+          python -m venv .venv
+          . .venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -e ".[gh_ci]"
+        shell: bash
+
+      - name: Compare game states (ROM vs alternative pack)
+        run: |
+          . .venv/bin/activate
+          export JAX_PLATFORMS=cpu JAXTARI_SKIP_SPRITE_UPDATE=1
+          export XDG_DATA_HOME="$RUNNER_TEMP/xdg-none"
+          export JAXTARI_ROM_PACK_HOME="$PACK_HOME/rom" JAXTARI_ALT_PACK_HOME="$PACK_HOME/alt"
+          pytest --sprite-packs --game "${{ matrix.games }}" --tb=short -ra --color=yes \
+            tests/test_sprite_pack_equivalence.py
+        shell: bash

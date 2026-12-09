@@ -1,9 +1,16 @@
 # .github/workflows/on-pull-request-fork.yml
 name: Fork PR Tests
 
+# Runs the tests of pull requests from forks with a read-only token. GitHub restricts
+# `pull_request_target` on public repositories, and running a fork's code with a write
+# token is unsafe. The report is uploaded as an artifact and posted as a PR comment by
+# on-pull-request-fork-report.yml, which never runs the fork's code.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
 
 jobs:
   branch:
@@ -93,9 +100,6 @@ jobs:
       pr_head_sha: ${{ needs.prepare-matrix.outputs.pr_head_sha }}
 
   report:
-    permissions:
-      contents: read
-      pull-requests: write
     needs: [branch, changed-files, trigger]
     if: always() && (github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
@@ -133,40 +137,21 @@ jobs:
           cat ci-report.md >> ${GITHUB_STEP_SUMMARY}
         shell: bash
 
-      - name: Collapse previous CI comments
-        uses: actions/github-script@v8
+      - name: Save the pull request number and head commit
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "$PR_NUMBER" > pr_number
+          echo "$PR_HEAD_SHA" > pr_head_sha
+        shell: bash
+
+      - name: Upload report for the comment workflow
+        uses: actions/upload-artifact@v7
         with:
-          script: |
-            const {owner, repo} = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            const ciTag = '<!-- CI-TEST-RESULTS -->';
-
-            const comments = await github.paginate(
-              github.rest.issues.listComments,
-              { owner, repo, issue_number, per_page: 100 }
-            );
-
-            const matches = comments.filter(c =>
-              c.user?.login === 'github-actions[bot]' &&
-              c.body?.includes(ciTag)
-            );
-
-            for (const c of matches) {
-              if (c.body.includes('data-ci-archived="true"')) continue;
-
-              const newBody =
-                `<details data-ci-archived="true">\n` +
-                `<summary>📁 Previous CI results (run #${context.runId})</summary>\n\n` +
-                `${c.body}\n\n` +
-                `</details>`;
-
-              await github.rest.issues.updateComment({
-                owner, repo, comment_id: c.id, body: newBody
-              });
-            }
-
-      - name: Create new PR comment
-        uses: peter-evans/create-or-update-comment@v5
-        with:
-          issue-number: ${{ github.event.pull_request.number }}
-          body-path: ./ci-report.md
+          name: fork-ci-report
+          path: |
+            ci-report.md
+            pr_number
+            pr_head_sha
+          retention-days: 7

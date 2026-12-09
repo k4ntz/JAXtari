@@ -158,7 +158,7 @@ class PhoenixConstants(AutoDerivedConstants):
     # ALE allows ~2px further left than a symmetric margin of 16.
     PLAYER_EDGE_MARGIN_LEFT: int = struct.field(pytree_node=False, default=14)
     PLAYER_STEP_SIZE: int = struct.field(pytree_node=False, default=1)
-    PLAYER_LIVES: int = struct.field(pytree_node=False, default=4)  # Anzahl der Leben
+    PLAYER_LIVES: int = struct.field(pytree_node=False, default=5)  # Anzahl der Leben
 
     # --- Player timing (frames at game tick rate unless noted) ---
     PLAYER_DEATH_DURATION: int = struct.field(pytree_node=False, default=45)  # ca. 0,375 Sekunden bei 30 FPS
@@ -1470,7 +1470,7 @@ class JaxPhoenix(JaxEnvironment[PhoenixState, PhoenixObservation, PhoenixInfo, N
             enemy_projectile_y=jnp.full((8,), -1),
             projectile_x=jnp.array(-1),  # Standardwert: kein Projektil
             score = jnp.array(0), # Standardwert: Score=0
-            lives=jnp.array(self.consts.PLAYER_LIVES), # Standardwert: 4 Leben
+            lives=jnp.array(self.consts.PLAYER_LIVES), # Standardwert: 5 Leben
             player_respawn_timer=jnp.array(0),
             level=initial_level,
             level_transition_timer=jnp.array(0),  # Timer for level transition, starts at 0
@@ -2957,7 +2957,8 @@ class PhoenixRenderer(JAXGameRenderer):
         life_spacing = 4
         lives_dx, lives_dy = 3, -7
         lives_y = 20 + lives_dy
-        lives_count = jnp.clip(state.lives.astype(jnp.int32), 0, 9)
+        # HUD shows reserve ships (lives - 1), matching ALE (4 icons at 5 lives, 0 on last life).
+        lives_count = jnp.clip(state.lives.astype(jnp.int32) - 1, 0, 9)
         score_right_edge = base_left + (max_digits - 1) * spacing + digit_w
         total_lives_width = jnp.where(lives_count > 0, (lives_count - 1) * life_spacing + life_w, 0)
         lives_x = score_right_edge - total_lives_width + lives_dx

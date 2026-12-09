@@ -11,6 +11,8 @@ from jaxtari.paths import (  # noqa: F401 — re-exported for existing callers
     get_base_state_dir,
     get_game_state_dir,
 )
+from jaxtari.paths import alternative_sprites_active
+from jaxtari.rendering import alternative_colors
 
 class RendererConfig(struct.PyTreeNode):
     """Configuration for the rendering pipeline."""
@@ -55,7 +57,8 @@ class JaxRenderingUtils:
             'pattern': str,      # (Depends on type) String format pattern for numbered sequences.
             'data': array,       # (Optional) Raw JAX/Numpy array data (bypass file loading).
             'transpose': bool,   # (Optional) If True, transposes input (W, H, C) -> (H, W, C).
-            'recolorings': dict  # (Optional) definitions for generating color variants.
+            'recolor': rule,     # (Optional) recolor this asset itself (rule format as in `recolorings`).
+            'recolorings': dict  # (Optional) add recolored copies as extra assets named '<name>_<suffix>'.
         }
 
     Supported Asset Types
@@ -163,6 +166,15 @@ class JaxRenderingUtils:
             }
         }
 
+    **Recoloring the asset itself:** `recolor`
+    The same rules can also replace the loaded asset instead of adding a variant. Mods use
+    this to derive a sprite from one in the sprite pack instead of shipping a recolored copy:
+
+        {'name': 'mad_bomber', 'type': 'single', 'file': 'mad_bomber.npy',
+         'recolor': [{'source': (214, 214, 214), 'target': (126, 185, 0)}]}
+
+    `recolor` is applied first, so `recolorings` variants start from the recolored asset.
+
     **Palette Management:**
     The engine automatically scans all generated variants and adds their new unique colors 
     to the global palette during initialization. No manual palette management is required.
@@ -174,6 +186,8 @@ class JaxRenderingUtils:
         # Default is 255, but will be automatically updated to max(color_id) + 1
         # when the palette is created in load_and_setup_assets().
         self.TRANSPARENT_ID = transparent_id
+        # Recolor every frame when the alternative (non-ROM) sprite pack is installed
+        self.alternative_colors = alternative_sprites_active()
 
         # Precompute full-raster coordinate grids for mask-based drawing.
         # The target raster size is determined by the renderer config.
@@ -670,6 +684,10 @@ class JaxRenderingUtils:
             
             if base_data is None:
                  raise ValueError(f"Could not load data for {name}")
+
+            # Optional recipe: the asset is a recolored version of the loaded data
+            if asset.get('recolor') is not None:
+                base_data = self.perform_recoloring(base_data, asset['recolor'])
 
             # Store Base Asset
             raw_sprites_dict[name] = base_data
@@ -1321,6 +1339,11 @@ class JaxRenderingUtils:
             lambda p: p, # No updates
             frame_palette
         )
+
+        # With the alternative sprite pack, every color on screen (also the ones game code
+        # sets itself) gets a new hue at unchanged greyscale brightness.
+        if self.alternative_colors and frame_palette.shape[-1] >= 3:
+            frame_palette = alternative_colors.remap_palette(frame_palette, xp=jnp)
 
         # The final lookup uses the dynamically created palette
         final_image = frame_palette[object_raster]

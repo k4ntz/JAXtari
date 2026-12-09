@@ -11,8 +11,6 @@ from jaxtari.renderers import JAXGameRenderer
 import jaxtari.rendering.jax_rendering_utils as render_utils
 from jaxtari.modification import AutoDerivedConstants
 
-KLAX_MOD_SPRITE_DIR = os.path.join(os.path.dirname(__file__), "mods", "klax", "sprites")
-
 class KlaxConstants(AutoDerivedConstants):
     SCREEN_WIDTH: int = struct.field(pytree_node=False, default=160)
     SCREEN_HEIGHT: int = struct.field(pytree_node=False, default=250)
@@ -104,7 +102,6 @@ class KlaxConstants(AutoDerivedConstants):
         {'name': 'task_labels', 'type': 'group', 'files': [
             'klaxs_to_go.npy', 'diagonals_to_go.npy', 'tiles_to_go.npy', 'points_to_go.npy', 'horizontal_to_go.npy',
         ]},
-        # Wave-intro pieces live in games/mods/klax/sprites (repo-shipped, not the sprite pack).
         {'name': 'wave_intro_ring', 'type': 'single', 'file': 'wave_intro_ring.npy'},
         {'name': 'wave_intro_spiral', 'type': 'single', 'file': 'wave_intro_spiral.npy'},
         {'name': 'wave_intro_title', 'type': 'single', 'file': 'wave_intro_title.npy'},
@@ -1127,14 +1124,6 @@ class KlaxRenderer(JAXGameRenderer):
 
         asset_config = list(self.consts.ASSET_CONFIG)
         asset_config[0] = {"name": "background", "type": "background", "data": canvas}
-        intro_files = [
-            asset["file"]
-            for asset in asset_config
-            if isinstance(asset, dict) and str(asset.get("file", "")).startswith("wave_intro_")
-        ]
-        if intro_files and os.path.isdir(KLAX_MOD_SPRITE_DIR):
-            asset_config.append({"type": "mod_path", "path": KLAX_MOD_SPRITE_DIR})
-            asset_config.append({"type": "mod_path_filenames", "filenames": intro_files})
         palette, masks, bg_ids, color_to_id, flips = self.jr.load_and_setup_assets(asset_config, sprite_path)
         palette, black_id = self.jr.add_palette_color(palette, (0, 0, 0))
         color_to_id[(0, 0, 0)] = int(black_id)

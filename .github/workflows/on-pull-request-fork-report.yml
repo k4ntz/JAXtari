@@ -1,0 +1,85 @@
+# .github/workflows/on-pull-request-fork-report.yml
+name: Fork PR Report
+
+# Posts the report of a finished "Fork PR Tests" run as a PR comment. This workflow has
+# write access but never checks out or runs the fork's code: it only reads the report
+# artifact. GitHub runs `workflow_run` workflows from the default branch, so changes to
+# this file take effect once they are on master.
+on:
+  workflow_run:
+    workflows: ["Fork PR Tests"]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download report
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name fork-ci-report --dir report; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No report in run $RUN_ID (not a fork pull request, or the run was cancelled)."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+        shell: bash
+
+      - name: Post report as PR comment
+        if: steps.download.outputs.found == 'true'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const {owner, repo} = context.repo;
+            const run = context.payload.workflow_run;
+
+            // The artifact was written by a run that executed the fork's code, so its
+            // contents are untrusted: accept the PR number only if that PR's head is the
+            // commit the run tested.
+            const prNumber = fs.readFileSync('report/pr_number', 'utf8').trim();
+            if (!/^\d+$/.test(prNumber)) {
+              core.setFailed(`Invalid PR number in report: ${prNumber}`);
+              return;
+            }
+            const issue_number = Number(prNumber);
+            const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: issue_number});
+            if (pr.head.sha !== run.head_sha) {
+              core.notice(`PR #${issue_number} has moved on from ${run.head_sha}; not commenting.`);
+              return;
+            }
+
+            const ciTag = '<!-- CI-TEST-RESULTS -->';
+            let body = fs.readFileSync('report/ci-report.md', 'utf8');
+            if (!body.includes(ciTag)) body = `${ciTag}\n${body}`;
+            if (body.length > 65000) body = body.slice(0, 65000) + '\n\n…(report truncated)';
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              { owner, repo, issue_number, per_page: 100 }
+            );
+            const matches = comments.filter(c =>
+              c.user?.login === 'github-actions[bot]' &&
+              c.body?.includes(ciTag)
+            );
+            for (const c of matches) {
+              if (c.body.includes('data-ci-archived="true"')) continue;
+              const newBody =
+                `<details data-ci-archived="true">\n` +
+                `<summary>📁 Previous CI results (run #${run.id})</summary>\n\n` +
+                `${c.body}\n\n` +
+                `</details>`;
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: c.id, body: newBody
+              });
+            }
+
+            await github.rest.issues.createComment({owner, repo, issue_number, body});

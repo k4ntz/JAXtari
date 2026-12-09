@@ -3,6 +3,17 @@
 Quentin Delfosse*, Raban Emunds*, Paul Seitz*, Sebastian Wette*, Jannis Blüml*, Daniel Kirn, Dominik Mandok, Kristian Kersting —  
 [AI/ML Lab, TU Darmstadt](https://www.aiml.informatik.tu-darmstadt.de/)
 
+> [!TIP]
+> 🕹️ **Play JAXtari right in your browser, no installation required!**
+>
+> [![Play the JAXtari Arcade](https://img.shields.io/badge/%E2%96%B6%20Play-JAXtari%20Arcade-2ea44f)](https://ml-research.github.io/people/remunds/jaxtari-arcade)
+
+[![arXiv](https://img.shields.io/badge/arXiv-2610.23650-b31b1b.svg?logo=arxiv)](https://arxiv.org/abs/2610.23650)
+[![NeurIPS 2026 E&D Track](https://img.shields.io/badge/NeurIPS%202026-Evaluations%20%26%20Datasets%20Track-4b44ce.svg)](https://arxiv.org/abs/2610.23650)
+[![W&B Report: Baselines](https://img.shields.io/badge/W%26B-JAXtari%20vs%20CleanRL%2FEnvPool%2FOCAtari-FFBE00?logo=weightsandbiases&logoColor=white)](https://forge.coreweave.com/wandb/jaxatari/blines_camera_ready/reports/JAXtari-PPO-PQN-vs-CleanRL-PPO-EnvPool-and-OCAtari-Atari-camera-ready--VmlldzoxODE4MzM0OA)
+[![W&B Report: PQN vs PPO](https://img.shields.io/badge/W%26B-PQN%20vs%20PPO%20%28tuned%29-FFBE00?logo=weightsandbiases&logoColor=white)](https://forge.coreweave.com/wandb/jaxatari/blines_camera_ready/reports/JAXtari-PQN-tuned-vs-PPO-tuned-camera-ready--VmlldzoxODE4MzM1MA)
+[![Baselines](https://img.shields.io/badge/GitHub-jaxtari--blines-181717?logo=github)](https://github.com/remunds/jaxtari-blines)
+
 [Citation](#citation) • [Features](#features) • [Installation](#installation) • [Quick Start](#quick-start) • [Wrappers](#wrapper-reference) • [Environments](#available-environments) • [Contributing](#contributing) • [License](LICENSE)
 
 
@@ -262,6 +273,24 @@ base env  →  [MultiRewardWrapper]  →  AtariWrapper  →  <obs wrapper>  → 
 | `MultiRewardWrapper`          | Computes multiple reward functions at every step. Apply before `AtariWrapper`.                                                         |
 | `MultiRewardLogWrapper`       | Tracks multiple reward components separately. Use with `MultiRewardWrapper`.                                                           |
 | `ContinuousActionWrapper`     | Converts a 3D continuous action (r, theta, fire) into discrete Atari actions. Requires full_action_space=True in AtariWrapper. Place this wrapper after all other wrappers (i.e., at the outermost layer)        |
+| `YOLOObjectCentricWrapper`    | Object-centric features from a YOLO detector instead of the game state; same layout as `ObjectCentricWrapper`. See below.               |
+
+### Object-centric observations from object detection
+
+`jaxtari.detection.YOLOObjectCentricWrapper` is a drop-in replacement for `ObjectCentricWrapper` whose
+observations come from a YOLOv8 detector running on the rendered frames, so agents can be trained and
+evaluated on *perceived* rather than ground-truth object positions. It is pure JAX (jittable and
+vmappable, no torch); values the detector cannot provide are `-1`.
+
+```python
+from jaxtari.detection import YOLOObjectCentricWrapper
+
+env = YOLOObjectCentricWrapper(AtariWrapper(jaxtari.make("pong")), "gray96/pong")
+obs, state = jax.vmap(env.reset)(jax.random.split(key, 1024))   # obs: (1024, 4, 26), as ObjectCentricWrapper
+```
+
+Install the detector checkpoints with `python3 -m jaxtari.install_detection` (or `.venv/bin/install-detection`).
+Detector checkpoints, dataset generation, training and evaluation are described in [train_detection/README.md](train_detection/README.md).
 
 ---
 
@@ -278,6 +307,8 @@ Jaxtari/
 │   ├── renderers.py         # JAX rendering utilities
 │   ├── spaces.py            # action/observation space definitions
 │   ├── install_sprites.py   # sprite download script
+│   ├── install_detection.py # detector checkpoint download script
+│   ├── detection/           # YOLO detector + YOLOObjectCentricWrapper (pure JAX), quirks registry
 │   └── games/
 │       ├── jax_<game>.py    # one file per environment
 │       └── mods/
@@ -287,6 +318,7 @@ Jaxtari/
 ├── scripts/                 # see scripts/README.md for a full description
 │   ├── play.py              # interactive human play
 │   └── benchmarks/          # PPO/PQN training and evaluation scripts
+├── train_detection/         # detector tooling (datasets, training, evaluation, videos)
 ├── tests/                   # pytest test suite
 ├── docs/                    # Sphinx documentation source
 ├── games_covered.md         # full environment status table
@@ -331,15 +363,16 @@ Feel free to share new mods or environments by opening a PR!
 ## Citation
 
 ```bibtex
-@misc{jaxatari2026,
-  author = {Delfosse, Quentin and Emunds, Raban and Seitz, Paul and Wette, Sebastian and Kirn, Daniel and Mandok, Dominik and Bl{\"u}ml, Jannis and Kersting, Kristian},
-  title = {JAXtari: High-Throughput and Easy-to-Modify Arcade Learning Environment},
-  year = {2026},
-  publisher = {GitHub},
-  journal = {GitHub repository},
-  howpublished = {https://github.com/k4ntz/Jaxtari/},
+@inproceedings{delfosse2026jaxtari,
+  author    = {Delfosse, Quentin and Emunds, Raban and Seitz, Paul and Wette, Sebastian and Bl{\"u}ml, Jannis and Kirn, Daniel and Mandok, Dominik and Kersting, Kristian},
+  title     = {JAXtari: High-Throughput and Easy-to-Modify Arcade Learning Environment},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS), Evaluations and Datasets Track},
+  year      = {2026},
+  url       = {https://arxiv.org/abs/2610.23650},
 }
 ```
+
+Baseline training code and configurations used in the paper are available at [remunds/jaxtari-blines](https://github.com/remunds/jaxtari-blines); full results are in the W&B reports [JAXtari PPO/PQN vs. CleanRL PPO (EnvPool & OCAtari)](https://forge.coreweave.com/wandb/jaxatari/blines_camera_ready/reports/JAXtari-PPO-PQN-vs-CleanRL-PPO-EnvPool-and-OCAtari-Atari-camera-ready--VmlldzoxODE4MzM0OA) and [JAXtari PQN (tuned) vs. PPO (tuned)](https://forge.coreweave.com/wandb/jaxatari/blines_camera_ready/reports/JAXtari-PQN-tuned-vs-PPO-tuned-camera-ready--VmlldzoxODE4MzM1MA).
 
 ---
 

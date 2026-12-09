@@ -44,12 +44,16 @@ class BombsRed(JaxtariInternalModPlugin):
     }
 
 class MadBomberGreen(JaxtariInternalModPlugin):
-    """Mad bomber is green"""
+    """Mad bomber is green (his grey shirt and hat recolored)"""
 
     asset_overrides = {
         "mad_bomber" : {
             'name': 'mad_bomber',
             'type': 'single',
-            'file': 'mad_bomber_green.npy'
+            'file': 'mad_bomber.npy',
+            'recolor': [
+                {'source': (214, 214, 214), 'target': (126, 185, 0)},
+                {'source': (142, 142, 142), 'target': (0, 115, 0)},
+            ],
         }
     }

@@ -6,10 +6,15 @@ import inspect
 import gc
 from pathlib import Path
 
-# Force CPU before any JAX import (jaxtari pulls JAX in transitively).
+# Force CPU before any JAX import (jaxtari pulls JAX in transitively),
+# unless opt-in GPU tests are requested (JAXTARI_GPU_TESTS=1).
 # Overrides a user/shell JAX_PLATFORMS so pytest never tries to init a missing GPU.
-os.environ["JAX_PLATFORMS"] = "cpu"
-os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+if os.environ.get("JAXTARI_GPU_TESTS") == "1":
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+else:
+    os.environ["JAX_PLATFORMS"] = "cpu"
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
 
 from jaxtari.environment import JaxEnvironment
 from jaxtari.wrappers import (
@@ -56,6 +61,12 @@ def pytest_addoption(parser):
         default=False,
         help="Include full wrapper-matrix tests.",
     )
+    parser.addoption(
+        "--sprite-packs",
+        action="store_true",
+        default=False,
+        help="Include the ROM vs alternative sprite pack equivalence check (needs both packs).",
+    )
 
 def pytest_configure(config):
     """Registers the 'requires_snapshot' marker."""
@@ -65,6 +76,15 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "slow: expensive checks for exhaustive validation")
     config.addinivalue_line("markers", "wrapper_full: runs only with full wrapper matrix")
     config.addinivalue_line("markers", "serial: must run without xdist parallel workers")
+    config.addinivalue_line(
+        "markers",
+        "gpu: requires CUDA; skipped unless JAXTARI_GPU_TESTS=1 (excluded from GitHub CI)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "sprite_packs: ROM vs alternative sprite pack equivalence; runs only with --sprite-packs",
+    )
+
 
 def discover_games_with_snapshots() -> list[str]:
     """
@@ -98,6 +118,7 @@ def pytest_collection_modifyitems(config, items):
     include_integration = bool(config.getoption("integration"))
     include_slow = bool(config.getoption("slow"))
     include_wrapper_full = bool(config.getoption("wrapper_full"))
+    include_sprite_packs = bool(config.getoption("sprite_packs"))
     if include_slow:
         include_integration = True
         include_wrapper_full = True
@@ -130,6 +151,9 @@ def pytest_collection_modifyitems(config, items):
             deselected.append(item)
             continue
         if item.get_closest_marker("wrapper_full") and not include_wrapper_full:
+            deselected.append(item)
+            continue
+        if item.get_closest_marker("sprite_packs") and not include_sprite_packs:
             deselected.append(item)
             continue
         kept.append(item)
@@ -344,7 +368,11 @@ def fresh_raw_env(game_name):
 def montezuma_env():
     """Shared Montezuma instance for tests/games/montezuma_revenge (state is passed through reset/step)."""
     from jaxtari.games.jax_montezumarevenge import JaxMontezumaRevenge
-    return JaxMontezumaRevenge()
+    env = JaxMontezumaRevenge()
+    # Its step is undecorated; one shared JIT avoids compiling fresh lax.cond
+    # branches on every eager mechanism-test step.
+    env.step = jax.jit(env.step)
+    return env
 
 @pytest.fixture
 def raw_env_representative(raw_env, request):

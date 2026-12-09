@@ -23,6 +23,8 @@ def _decode_bitmap(hex_rows: str, width: int, row_repeat: int = 1, col_repeat: i
 
 # Building damage stages as extracted from ALE. Each building is a 8x17 grid of 4x2 pixel cells
 # (one hex byte per cell row). Stages 0-8 are hit stages, 9-12 the collapse animation, 13 the rubble.
+# Game logic uses them to find the building tops; the renderer draws the matching building_stage_XX.npy
+# sprites from the sprite pack.
 BUILDING_STAGES = (
     "00 42 ff db ff db ff db ff db ff db ff db ff db ff",
     "00 00 b7 db ff db ff db ff db ff db ff db ff db ff",
@@ -1028,36 +1030,15 @@ class JaxAirRaid(JaxEnvironment[AirRaidState, AirRaidObservation, AirRaidInfo, A
 
 
 class AirRaidRenderer(JAXGameRenderer):
-    # Bitmaps extracted from ALE (hex rows, MSB = leftmost pixel)
-    PLAYER_FRAMES = ("00c0 03f0 3333 30c3 03f0 0c0c", "00c0 03f0 3ccc 30c3 03f0 0c0c")
-    PLAYER_DEATH_FRAMES = (
-        "03c0 0ff0 3ffc 0ff0 03c0",  # Hit
-        "c003 0c30 03c0 0c30 c003",  # Explosion
-        "0c30 c003 300c c003 0c30",
-    )
-    ENEMY_EXPLOSION_FRAMES = (
-        "c003 3c3c 3ffc 0ff0 0ff0 3ffc 3c3c c003",
-        "c003 0c30 300c 03c0 03c0 300c 0c30 c003",
-        "0c30 c003 300c c003 c003 300c c003 0c30",
-    )
-    SCORE_DIGITS = (
-        "1e 39 39 39 39 39 39 1e", "1c 0c 0c 0c 0c 0c 0c 0c", "1e 27 07 07 1e 20 23 3f",
-        "1e 27 07 0e 0e 07 27 1f", "26 26 26 26 26 3f 06 06", "3f 20 20 3e 07 07 27 3e",
-        "1e 21 20 3e 27 27 27 1e", "3f 23 03 03 06 06 0c 0c", "1e 39 39 1e 1e 27 27 1e",
-        "1e 39 39 39 1f 01 21 1e",
-    )
+    # Sprites of the player (2 rotor frames, hit, 2 explosion frames; the last three include the 1px
+    # offset ALE draws the destroyed ship with), the enemy explosion and the building damage stages
+    # (one per row of BUILDING_STAGES) as stored in the sprite pack
+    PLAYER_FILES = ("player_0.npy", "player_1.npy", "player_hit.npy", "player_explosion_0.npy", "player_explosion_1.npy")
+    ENEMY_EXPLOSION_FILES = tuple(f"enemy_explosion_{i}.npy" for i in range(3))
+    BUILDING_FILES = tuple(f"building_stage_{i:02d}.npy" for i in range(len(BUILDING_STAGES)))
 
     # Colors as shown by ALE in color frames
     SKY_COLOR = (112, 0, 92)
-    PLAYER_ROW_COLORS = ((121, 181, 236), (87, 139, 201), (47, 90, 160), (87, 139, 201), (121, 181, 236), (212, 252, 144))
-    PLAYER_DEATH_ROW_COLORS = ((121, 181, 236), (87, 139, 201), (47, 90, 160), (87, 139, 201), (121, 181, 236))
-    EXPLOSION_ROW_COLORS = (
-        (150, 50, 137), (50, 50, 176), (112, 0, 20), (236, 236, 236),
-        (236, 236, 236), (236, 236, 236), (236, 236, 236), (171, 135, 50),
-    )
-    BUILDING_COLOR = (150, 113, 26)
-    BUILDING_TOP_COLOR = (162, 128, 238)
-    SCORE_COLOR = (87, 139, 201)
     HUD_FLASH_COLOR = (82, 82, 82)
     # Greyscale equivalents ALE shows during color loss (colors not listed here are already grey)
     COLOR_LOSS_GREYS = {
@@ -1091,17 +1072,12 @@ class AirRaidRenderer(JAXGameRenderer):
         padded_background = self._load_and_pad_background(sprite_path)
         asset_config = [
             {'name': 'background', 'type': 'background', 'data': padded_background},
-            {'name': 'player', 'type': 'group', 'data': self._create_player_sprites()},
-            {'name': 'building', 'type': 'group', 'data': self._create_building_sprites()},
+            {'name': 'player', 'type': 'group', 'files': list(self.PLAYER_FILES)},
+            {'name': 'building', 'type': 'group', 'files': list(self.BUILDING_FILES)},
             {'name': 'enemy', 'type': 'group', 'data': self._create_enemy_sprites(sprite_path)},
             {'name': 'missile', 'type': 'single', 'file': 'missile.npy'},
             {'name': 'life', 'type': 'single', 'file': 'life.npy'},
-            {
-                'name': 'score_digits',
-                'type': 'digits',
-                'data': jnp.stack([self._rows_to_rgba(_decode_bitmap(rows, 6), (self.SCORE_COLOR,) * 8)
-                                   for rows in self.SCORE_DIGITS]),
-            },
+            {'name': 'score_digits', 'type': 'digits', 'pattern': 'score_digit_{}.npy'},
             {'name': 'hud_flash', 'type': 'procedural', 'data': self._create_hud_flash_sprite()},
         ]
 
@@ -1113,35 +1089,19 @@ class AirRaidRenderer(JAXGameRenderer):
             self.FLIP_OFFSETS,
         ) = self.jr.load_and_setup_assets(asset_config, sprite_path)
 
-        # Same palette ids, but every color replaced by the grey ALE shows during color loss
+        # Same palette ids, but every color replaced by the grey ALE shows during color loss.
+        # Colors missing from the table (e.g. from the alternative sprite pack) use their luminance.
         grey_palette = np.array(self.PALETTE)
         for i, color in enumerate(grey_palette):
-            grey = self.COLOR_LOSS_GREYS.get(tuple(int(c) for c in color[:3]))
+            rgb = tuple(int(c) for c in color[:3])
+            grey = self.COLOR_LOSS_GREYS.get(rgb)
+            if grey is None and len(set(rgb)) > 1:
+                grey = int(round(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]))
             if grey is not None:
                 grey_palette[i, :3] = grey
         self.GREY_PALETTE = jnp.array(grey_palette, dtype=self.PALETTE.dtype)
 
         self.score_digit_spacing = 8
-
-    @staticmethod
-    def _rows_to_rgba(bitmap: np.ndarray, row_colors) -> jnp.ndarray:
-        """Colors a bitmap with one color per row (rows are repeated to match the bitmap height)."""
-        colors = np.repeat(np.array(row_colors, dtype=np.uint8), bitmap.shape[0] // len(row_colors), axis=0)
-        rgba = np.zeros(bitmap.shape + (4,), dtype=np.uint8)
-        rgba[..., :3] = colors[:, None, :]
-        rgba[..., 3] = np.where(bitmap, 255, 0)
-        rgba[~bitmap] = 0
-        return jnp.array(rgba)
-
-    def _create_player_sprites(self) -> list:
-        """Player group: 2 rotor animation frames, followed by the hit sprite and 2 explosion frames."""
-        sprites = [self._rows_to_rgba(_decode_bitmap(rows, 14, row_repeat=2), self.PLAYER_ROW_COLORS)
-                   for rows in self.PLAYER_FRAMES]
-        for rows in self.PLAYER_DEATH_FRAMES:
-            death = np.array(self._rows_to_rgba(_decode_bitmap(rows, 16, row_repeat=2), self.PLAYER_DEATH_ROW_COLORS))
-            # The destroyed ship is drawn 1px below the ship's position
-            sprites.append(jnp.array(np.pad(death, ((1, 0), (0, 0), (0, 0)))))
-        return sprites
 
     def _create_enemy_sprites(self, sprite_path: str) -> list:
         """
@@ -1162,20 +1122,7 @@ class AirRaidRenderer(JAXGameRenderer):
         flapped[:2] = np.roll(flapped[:2], 4, axis=1)
         sprites.append(flapped)
         sprites = [jnp.array(sprite) for sprite in sprites]
-        sprites += [self._rows_to_rgba(_decode_bitmap(rows, 16, row_repeat=2), self.EXPLOSION_ROW_COLORS)
-                    for rows in self.ENEMY_EXPLOSION_FRAMES]
-        return sprites
-
-    def _create_building_sprites(self) -> list:
-        sprites = []
-        for stage, cells in enumerate(_BUILDING_CELLS):
-            bitmap = np.repeat(np.repeat(cells, 2, axis=0), 4, axis=1)
-            row_colors = [self.BUILDING_COLOR] * bitmap.shape[0]
-            if stage == 0:
-                # Differently colored roof tops on the undamaged building
-                row_colors[2:4] = [self.BUILDING_TOP_COLOR] * 2
-            rgba = self._rows_to_rgba(bitmap, row_colors)
-            sprites.append(rgba)
+        sprites += [self.jr.loadFrame(os.path.join(sprite_path, f)) for f in self.ENEMY_EXPLOSION_FILES]
         return sprites
 
     def _create_hud_flash_sprite(self) -> jnp.ndarray:
