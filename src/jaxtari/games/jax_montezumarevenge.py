@@ -361,21 +361,31 @@ class JaxMontezumaRevenge(JaxEnvironment[MontezumaRevengeState, MontezumaRevenge
         obs = self._get_observation(state)
         return obs, state
     
+    def _next_level_layout(self, level):
+        """The state a new temple at `level` starts from, before the carried-over fields."""
+        _, fresh = self.reset(jrandom.PRNGKey(0))
+        fresh = fresh.replace(level=level, native_rng_carry=jnp.int32(0), rolling_skull_direction=jnp.int32(1))
+        return load_room(jnp.int32(4), initialize_level(fresh, self.consts), self.consts)
+
     def _begin_next_level(self, state):
         # Mode1 initializes the next temple on the frame after the floor exit.
         # Preserve the free-running clocks/RNG and cumulative score and lives.
-        _, fresh = self.reset(state.key)
+        # The layout depends only on the new level (0..2; levels only ever
+        # count up from 0 and stop at 2), so it is read from a table built
+        # once per trace instead of rebuilt by every env on every frame.
+        level = jnp.minimum(state.level + 1, 2)
+        with jax.ensure_compile_time_eval():
+            layouts = jax.jit(jax.vmap(self._next_level_layout))(jnp.arange(3, dtype=jnp.int32))
+        fresh = jax.tree_util.tree_map(lambda table: table[level], layouts)
         # At the hardest layout the ROM restarts it without another bonus.
         bonus = jnp.where(state.level < 2, 10000, 0)
-        fresh = fresh.replace(level=jnp.minimum(state.level + 1, 2),
+        fresh = fresh.replace(key=state.key, level=level,
             score=state.score + bonus, lives=state.lives + (bonus > 0).astype(jnp.int32),
             frame_count=state.frame_count + 1, native_frame_count=state.native_frame_count,
             native_rng_a=state.native_rng_a, native_rng_b=state.native_rng_b,
-            native_rng_carry=jnp.int32(0), rolling_skull_direction=jnp.int32(1),
             rolling_skull_phase=state.rolling_skull_phase,
             native_rolling_direction=state.native_rolling_direction,
             laser_cycle=state.laser_cycle, platform_cycle=state.platform_cycle)
-        fresh = load_room(jnp.int32(4), initialize_level(fresh, self.consts), self.consts)
         return (self._get_observation(fresh), fresh, self._get_reward(state, fresh),
                 self._get_done(fresh), self._get_info(fresh))
 
