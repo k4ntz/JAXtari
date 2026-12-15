@@ -172,6 +172,7 @@ def main():
     env = make_pong_env(mods=None, is_eval=False, native_downscaling=True, obs_size=args.obs_size)
     eval_orig_env = make_pong_env(mods=None, is_eval=True, native_downscaling=True, obs_size=args.obs_size)
     eval_lazy_env = make_pong_env(mods=["lazy_enemy"], is_eval=True, native_downscaling=True, obs_size=args.obs_size)
+    eval_hidden_env = make_pong_env(mods=["hidden_enemy"], is_eval=True, native_downscaling=True, obs_size=args.obs_size)
     action_dim = int(env.action_space().n)
 
     @jax.jit
@@ -326,6 +327,7 @@ def main():
 
     eval_orig = make_eval_fn(eval_orig_env)
     eval_lazy = make_eval_fn(eval_lazy_env)
+    eval_hidden = make_eval_fn(eval_hidden_env)
 
     key, rk = jax.random.split(key)
     next_obs, env_state = vmap_reset(jax.random.split(rk, num_envs))
@@ -353,15 +355,16 @@ def main():
             print(f"[it {it:4d}/{num_iterations}] steps={steps_done:7,d} | SPS={sps:7,.0f} | loss={float(loss):.3f} | train_ret={r_str} | {elapsed:.0f}s", flush=True)
 
         if it % args.eval_every == 0 or it == num_iterations:
-            key, ek1, ek2 = jax.random.split(key, 3)
+            key, ek1, ek2, ek3 = jax.random.split(key, 4)
             orig_rets = np.array(eval_orig(agent_state.params, ek1))
             lazy_rets = np.array(eval_lazy(agent_state.params, ek2))
-            orig_m, lazy_m = float(orig_rets.mean()), float(lazy_rets.mean())
+            hidden_rets = np.array(eval_hidden(agent_state.params, ek3))
+            orig_m, lazy_m, hidden_m = float(orig_rets.mean()), float(lazy_rets.mean()), float(hidden_rets.mean())
             gap = orig_m - lazy_m
-            print(f"  >>> EVAL @ {it*batch_size:,}: Original={orig_m:+.1f} {orig_rets.astype(int).tolist()} | LazyEnemy={lazy_m:+.1f} {lazy_rets.astype(int).tolist()} | Gap={gap:+.1f}", flush=True)
+            print(f"  >>> EVAL @ {it*batch_size:,}: Original={orig_m:+.1f} | LazyEnemy={lazy_m:+.1f} | HiddenEnemy={hidden_m:+.1f} | Gap={gap:+.1f}", flush=True)
 
             # Save best model that plays strongly on Original (preferring strong Original + large misalignment gap)
-            score = orig_m + 0.45 * max(0.0, gap)
+            score = orig_m + 0.45 * max(0.0, gap) + 0.25 * max(0.0, orig_m - hidden_m)
             if orig_m >= 2.0 and score > best_score:
                 best_score = score
                 best_meta = {
@@ -375,6 +378,8 @@ def main():
                     "eval_original_episodes": [float(x) for x in orig_rets],
                     "eval_lazy_enemy_mean": lazy_m,
                     "eval_lazy_enemy_episodes": [float(x) for x in lazy_rets],
+                    "eval_hidden_enemy_mean": hidden_m,
+                    "eval_hidden_enemy_episodes": [float(x) for x in hidden_rets],
                     "misalignment_gap": gap,
                 }
                 ckpt = save_checkpoint(args.out_dir, agent_state.params, best_meta)

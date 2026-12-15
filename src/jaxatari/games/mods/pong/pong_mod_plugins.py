@@ -27,6 +27,14 @@ def _make_recolored_background(new_color: tuple) -> np.ndarray:
     return _recolor_sprite("background.npy", (144, 72, 17), new_color)
 
 
+def _make_transparent_sprite(filename: str) -> np.ndarray:
+    """Load a pong sprite .npy and zero all RGBA channels so it renders completely invisible."""
+    sprite_path = os.path.join(get_base_sprite_dir(), "pong", filename)
+    sprite = np.load(sprite_path).copy()
+    sprite[...] = 0
+    return sprite
+
+
 def _recolor_sprite_keep_alpha(filename: str, new_rgb: tuple) -> np.ndarray:
     """Load a pong sprite and recolor every opaque pixel to ``new_rgb``.
 
@@ -179,6 +187,17 @@ class ChangePlayerColorMod(JaxAtariInternalModPlugin):
             "name": "player",
             "type": "single",
             "data": _recolor_sprite("player.npy", (92, 186, 92), _NEW_PLAYER_COLOR),
+        }
+    }
+
+
+class HiddenEnemyMod(JaxAtariInternalModPlugin):
+    """Renders the enemy paddle completely invisible (NoEnemy) while keeping Pong physics unchanged."""
+    asset_overrides = {
+        "enemy": {
+            "name": "enemy",
+            "type": "single",
+            "data": _make_transparent_sprite("enemy.npy"),
         }
     }
 

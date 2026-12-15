@@ -276,46 +276,139 @@ def _record_scobot_tree_track(
     return {"w": recorder.width, "h": recorder.height, "frames": frames, "summary": summary}, recorder.atlas, summary
 
 
+def _eval_ppo_env(mods, network, actor, params, obs_size: int, n_eps: int = 12, max_steps: int = 2500, seed: int = 7):
+    from train_pong_ppo_demo import make_pong_env
+
+    ev = make_pong_env(mods=mods, is_eval=True, native_downscaling=True, obs_size=obs_size)
+
+    @jax.jit
+    def run_eval(key):
+        keys = jrandom.split(key, n_eps)
+        obs, state = jax.vmap(ev.reset)(keys)
+        obs = obs.squeeze(-1)
+        dm = jnp.zeros((n_eps,), dtype=jnp.bool_)
+        er = jnp.zeros((n_eps,), dtype=jnp.float32)
+
+        def step_fn(carry, _):
+            o, s, d, rsum = carry
+            act = jnp.argmax(actor.apply(params.actor_params, network.apply(params.network_params, o)), axis=-1)
+            no, ns, r, term, trunc, _ = jax.vmap(ev.step)(s, act)
+            rsum = rsum + jnp.where(d, 0.0, r)
+            d = jnp.logical_or(d, jnp.logical_or(term, trunc))
+            return (no.squeeze(-1), ns, d, rsum), None
+
+        (_, _, _, er), _ = jax.lax.scan(step_fn, (obs, state, dm, er), None, length=max_steps)
+        return er
+
+    rets = np.array(run_eval(jrandom.PRNGKey(seed)))
+    return round(float(rets.mean()), 1), [int(x) for x in rets]
+
+
+def _eval_scobot_env(mods, tree, n_eps: int = 3, max_agent_steps: int = 12000, seed: int = 7):
+    env = jaxatari.make("pong", mods=mods)
+    j_reset = jax.jit(env.reset)
+    j_step = jax.jit(env.step)
+    ext = PongSCoBotConceptExtractor(include_enemy=False)
+    rets = []
+    for ep in range(n_eps):
+        obs, state = j_reset(jrandom.PRNGKey(seed + ep))
+        ext.reset()
+        r_sum = 0.0
+        for _ in range(max_agent_steps):
+            xv, _ = ext.extract(extract_semantic_objects(obs))
+            act, _ = tree.predict_with_trace(xv)
+            for _ in range(4):
+                obs, state, r, done, _ = j_step(state, jnp.int32(act))
+                r_sum += float(r)
+                if bool(done):
+                    break
+            if bool(done):
+                break
+        rets.append(int(r_sum))
+    return round(float(np.mean(rets)), 1), rets
+
+
 def export_scobots_pong_fig1(ppo_ckpt_dir: str, out_path: str, num_frames: int = 96, seed: int = 7):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from train_pong_ppo_demo import load_checkpoint
 
-    print(f"[1/4] Loading trained Pong CNN PPO checkpoint from {ppo_ckpt_dir}...")
+    print(f"[1/6] Loading trained Pong CNN PPO checkpoint from {ppo_ckpt_dir}...")
     network, actor, critic, params, ppo_meta = load_checkpoint(ppo_ckpt_dir, action_dim=6)
     obs_size = int(ppo_meta.get("obs_size", 42))
 
-    print("[2/4] Recording PPO on Training (Original Pong) + 3-object overlapping heatmaps...")
+    # Run consistent 12-episode evaluation of PPO across all 3 environments (Original, LazyEnemy, HiddenEnemy)
+    orig_m, orig_eps = _eval_ppo_env(None, network, actor, params, obs_size, n_eps=12, seed=seed)
+    lazy_m, lazy_eps = _eval_ppo_env(["lazy_enemy"], network, actor, params, obs_size, n_eps=12, seed=seed)
+    hid_m, hid_eps = _eval_ppo_env(["hidden_enemy"], network, actor, params, obs_size, n_eps=12, seed=seed)
+    ppo_meta.update({
+        "eval_original_mean": orig_m,
+        "eval_original_episodes": orig_eps,
+        "eval_lazy_enemy_mean": lazy_m,
+        "eval_lazy_enemy_episodes": lazy_eps,
+        "eval_hidden_enemy_mean": hid_m,
+        "eval_hidden_enemy_episodes": hid_eps,
+    })
+    print(f"      PPO 12-ep Eval: Original={orig_m:+.1f} | LazyEnemy={lazy_m:+.1f} | HiddenEnemy={hid_m:+.1f}")
+
+    print("[2/6] Recording PPO on Training (Original Pong) + 3-object overlapping heatmaps...")
     ppo_train, atlas, s_ppo_tr = _record_ppo_track(
         mods=None, network=network, actor=actor, params=params, obs_size=obs_size,
         num_frames=num_frames, seed=seed, atlas=None, prefer_enemy_score=False,
     )
     print(f"      PPO Train: {s_ppo_tr}")
 
-    print("[3/4] Recording PPO on Testing (LazyEnemy) + 3-object overlapping heatmaps...")
+    print("[3/6] Recording PPO on Testing (LazyEnemy) + 3-object overlapping heatmaps...")
     ppo_lazy, atlas, s_ppo_te = _record_ppo_track(
         mods=["lazy_enemy"], network=network, actor=actor, params=params, obs_size=obs_size,
         num_frames=num_frames, seed=seed, atlas=atlas, prefer_enemy_score=True,
     )
     print(f"      PPO LazyEnemy: {s_ppo_te}")
 
-    print("[4/4] Fitting SCoBots Decision Tree (pruned_pong relational concepts) & recording...")
+    print("[4/6] Recording PPO on Testing (HiddenEnemy) + 3-object overlapping heatmaps...")
+    ppo_hidden, atlas, s_ppo_hd = _record_ppo_track(
+        mods=["hidden_enemy"], network=network, actor=actor, params=params, obs_size=obs_size,
+        num_frames=num_frames, seed=0, atlas=atlas, prefer_enemy_score=True,
+    )
+    print(f"      PPO HiddenEnemy: {s_ppo_hd}")
+
+    print("[5/6] Fitting SCoBots Decision Tree (pruned_pong) & evaluating across all 3 environments...")
     tree = fit_pong_scobot_tree(max_depth=3, num_rollout_steps=5000, seed=42)
+    sc_orig_m, sc_orig_eps = _eval_scobot_env(None, tree, n_eps=3, seed=seed)
+    sc_lazy_m, sc_lazy_eps = _eval_scobot_env(["lazy_enemy"], tree, n_eps=3, seed=seed)
+    sc_hid_m, sc_hid_eps = _eval_scobot_env(["hidden_enemy"], tree, n_eps=3, seed=seed)
+    scobot_eval = {
+        "eval_original_mean": sc_orig_m,
+        "eval_original_episodes": sc_orig_eps,
+        "eval_lazy_enemy_mean": sc_lazy_m,
+        "eval_lazy_enemy_episodes": sc_lazy_eps,
+        "eval_hidden_enemy_mean": sc_hid_m,
+        "eval_hidden_enemy_episodes": sc_hid_eps,
+    }
+    print(f"      SCoBot Eval: Original={sc_orig_m:+.1f} | LazyEnemy={sc_lazy_m:+.1f} | HiddenEnemy={sc_hid_m:+.1f}")
+
+    print("[6/6] Recording SCoBots Decision Tree tracks (Original, LazyEnemy, HiddenEnemy)...")
     scobot_train, atlas, s_sc_tr = _record_scobot_tree_track(
         mods=None, tree=tree, num_frames=num_frames, seed=seed, atlas=atlas,
     )
     scobot_lazy, atlas, s_sc_te = _record_scobot_tree_track(
         mods=["lazy_enemy"], tree=tree, num_frames=num_frames, seed=seed, atlas=atlas,
     )
-    print(f"      SCoBot Train: {s_sc_tr} | LazyEnemy: {s_sc_te}")
+    scobot_hidden, atlas, s_sc_hd = _record_scobot_tree_track(
+        mods=["hidden_enemy"], tree=tree, num_frames=num_frames, seed=seed, atlas=atlas,
+    )
+    print(f"      SCoBot Clips: Train={s_sc_tr['window_score_delta']} | Lazy={s_sc_te['window_score_delta']} | Hidden={s_sc_hd['window_score_delta']}")
 
     tracks = {
         "ppo_train": ppo_train,
         "ppo_lazy": ppo_lazy,
+        "ppo_hidden": ppo_hidden,
         "scobot_train": scobot_train,
         "scobot_lazy": scobot_lazy,
+        "scobot_hidden": scobot_hidden,
     }
     metadata = {
         "ppo_eval": ppo_meta,
+        "scobot_eval": scobot_eval,
         "tree": tree.to_dict(),
         "pruned_objects": ["enemy"],
         "retained_objects": ["player", "ball"],
@@ -323,12 +416,14 @@ def export_scobots_pong_fig1(ppo_ckpt_dir: str, out_path: str, num_frames: int =
         "summaries": {
             "ppo_train": s_ppo_tr,
             "ppo_lazy": s_ppo_te,
+            "ppo_hidden": s_ppo_hd,
             "scobot_train": s_sc_tr,
             "scobot_lazy": s_sc_te,
+            "scobot_hidden": s_sc_hd,
         },
     }
     nbytes = save_scene_bundle(out_path, game="pong", atlas=atlas, tracks=tracks, fps=15, metadata=metadata)
-    print(f"Saved SCoBots Figure 1 scene bundle ({nbytes / 1024:.1f} KB, {len(atlas.sprites)} unique sprites) -> {out_path}")
+    print(f"Saved 6-track SCoBots Figure 1 scene bundle ({nbytes / 1024:.1f} KB, {len(atlas.sprites)} unique sprites) -> {out_path}")
 
 
 def main():

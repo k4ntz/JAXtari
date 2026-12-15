@@ -3,7 +3,7 @@ import jax
 import jax.numpy as jnp
 from functools import partial
 from jaxatari.modification import JaxAtariModController
-from jaxatari.games.mods.pong.pong_mod_plugins import LazyEnemyMod, RandomEnemyMod, AlwaysZeroScoreMod, LinearMovementMod, ShiftPlayerMod, ShiftEnemyMod, NoFireMod, ChangeBackgroundColorMod, ChangePlayerColorMod, TriplePongMod
+from jaxatari.games.mods.pong.pong_mod_plugins import LazyEnemyMod, RandomEnemyMod, AlwaysZeroScoreMod, LinearMovementMod, ShiftPlayerMod, ShiftEnemyMod, NoFireMod, ChangeBackgroundColorMod, ChangePlayerColorMod, HiddenEnemyMod, TriplePongMod
 
 class PongEnvMod(JaxAtariModController):    
     """
@@ -21,6 +21,7 @@ class PongEnvMod(JaxAtariModController):
         "no_fire": NoFireMod,
         "change_background_color": ChangeBackgroundColorMod,
         "change_player_color": ChangePlayerColorMod,
+        "hidden_enemy": HiddenEnemyMod,
         "triple_pong": TriplePongMod,
     }
 
