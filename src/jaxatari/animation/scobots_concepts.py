@@ -168,6 +168,7 @@ class CompactDecisionTree:
         feature_names: List[str],
         max_depth: int = 3,
         min_samples_leaf: int = 25,
+        sample_weight: Optional[np.ndarray] = None,
     ) -> "CompactDecisionTree":
         """Fit a compact CART decision tree over precomputed relational concepts."""
         classes = sorted(int(c) for c in np.unique(y))
@@ -179,7 +180,7 @@ class CompactDecisionTree:
                 min_samples_leaf=min_samples_leaf,
                 random_state=42,
             )
-            clf.fit(X, y)
+            clf.fit(X, y, sample_weight=sample_weight)
             tree_ = clf.tree_
             nodes = []
             for nid in range(tree_.node_count):

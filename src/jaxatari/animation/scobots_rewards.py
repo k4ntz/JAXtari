@@ -38,6 +38,7 @@ class SCoBotRewardState:
     has_prev: jnp.ndarray          # Whether prev_dist is initialized
     gate_latched: jnp.ndarray      # Subgoal latch inside gate box (Skiing)
     last_scobot_reward: jnp.ndarray
+    prev_target_x: jnp.ndarray     # Active ladder x (prevents floor-boundary toggle exploit)
 
 
 def _select_active_kangaroo_ladder(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
@@ -54,8 +55,11 @@ def _select_active_kangaroo_ladder(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
     ly_bot = ly_top + obs.ladders.height.astype(jnp.float32)
     active = obs.ladders.active.astype(jnp.bool_)
 
-    # Ladder spans current floor/climb iff player's feet sit inside [ly_top - 4, ly_bot + 10]
-    valid_ladder = active & (ly_top <= py_feet - 6.0) & (ly_bot >= py_feet - 6.0)
+    # In Kangaroo, ladder top sits 8px below the next platform (ly_top - 8) and
+    # ladder bottom sits 4px above the current platform (ly_bot + 4).
+    # Keeping a ladder active over (ly_top - 6, ly_bot + 10] prevents premature
+    # target switching before the kangaroo steps firmly onto the upper platform.
+    valid_ladder = active & (py_feet > ly_top - 6.0) & (py_feet <= ly_bot + 10.0)
     has_valid = jnp.any(valid_ladder)
     # Among valid ladders on current floor/climb, pick the one closest vertically to player's feet
     score = jnp.where(valid_ladder, jnp.abs(ly_bot - py_feet), 1e6)
@@ -69,37 +73,96 @@ def _select_active_kangaroo_ladder(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
     return target_x, target_y
 
 
+def compute_kangaroo_path_dist_to_joey(obs, env_state) -> jnp.ndarray:
+    """Piecewise floor-and-ladder Manhattan path distance from Player to Joey (Child).
+
+    Matches the SCoBots Kangaroo floor-ladder progress metric: measures remaining
+    horizontal distance to the active floor's ladder plus all remaining vertical
+    climbs and upper-floor traverses down to 0px at the captive Joey on Floor 3.
+    Continuous across every floor transition and invariant to in-place jumps.
+    """
+    px = obs.player.x.astype(jnp.float32) + 0.5 * obs.player.width.astype(jnp.float32)
+    py_raw = obs.player.y.astype(jnp.float32)
+    is_jump = env_state.player.is_jumping.astype(jnp.bool_)
+    py = jnp.where(is_jump, env_state.player.jump_base_y.astype(jnp.float32), py_raw)
+    py_feet = py + obs.player.height.astype(jnp.float32)
+
+    lx0 = obs.ladders.x[0].astype(jnp.float32) + 0.5 * obs.ladders.width[0].astype(jnp.float32)
+    lx1 = obs.ladders.x[1].astype(jnp.float32) + 0.5 * obs.ladders.width[1].astype(jnp.float32)
+    lx2 = obs.ladders.x[2].astype(jnp.float32) + 0.5 * obs.ladders.width[2].astype(jnp.float32)
+    cx = obs.child.x.astype(jnp.float32) + 0.5 * obs.child.width.astype(jnp.float32)
+
+    seg1 = jnp.abs(lx0 - lx1) + 48.0
+    seg2 = jnp.abs(lx1 - lx2) + 48.0
+    seg3 = jnp.abs(lx2 - cx)
+
+    d_f0 = jnp.abs(px - lx0) + jnp.maximum(0.0, py - 100.0) + seg1 + seg2 + seg3
+    d_f1 = jnp.abs(px - lx1) + jnp.maximum(0.0, py - 52.0) + seg2 + seg3
+    d_f2 = jnp.abs(px - lx2) + jnp.maximum(0.0, py - 4.0) + seg3
+    d_f3 = jnp.abs(px - cx) + jnp.maximum(0.0, py - 4.0)
+
+    return jnp.where(
+        py_feet <= 30.0,
+        d_f3,
+        jnp.where(
+            py_feet <= 78.0,
+            d_f2,
+            jnp.where(py_feet <= 126.0, d_f1, d_f0),
+        ),
+    )
+
+
 class KangarooSCoBotRewardWrapper(JaxatariWrapper):
-    """Exact SCoBots concept reward shaping for JAXAtari Kangaroo (`scobi/focus.py`).
+    """SCoBots concept reward shaping for JAXAtari Kangaroo (`scobi/focus.py`).
+
+    Tracks piecewise floor-and-ladder path distance (`d_path`) from the player's
+    current floor through each active ladder up to the captive Joey (`Child`),
+    giving continuous, exploit-free O(1)-scaled progress across all 3 floors.
 
     Args:
         env: Raw or wrapped JAXAtari Kangaroo environment.
-        mode: `'scobi'` (SCoBots reward only) or `'mix'` (`env_reward + scobi_reward`).
-        dist_weight: Multiplier on decreasing x-distance to active ladder (default `5.0`, verbatim).
+        mode: `'mix'` (scaled `env_reward + scobi_reward`, paper default) or `'scobi'`.
+        prog_weight: Reward per pixel of new-best floor-ladder path progress to Joey.
+        local_weight: Small potential delta weight for smooth local step gradients.
+        finish_bonus: Completion bonus on rescuing the Joey (`level_finished == 1`).
+        death_penalty: Life-loss penalty to encourage punching blocking monkeys.
+        max_raw_steps: Optional episode truncation limit (0 disables).
     """
 
-    def __init__(self, env, mode: str = "scobi", dist_weight: float = 5.0, y_weight: float = 8.0):
+    def __init__(
+        self,
+        env,
+        mode: str = "mix",
+        prog_weight: float = 0.05,
+        local_weight: float = 0.015,
+        env_scale: float = 0.004,
+        finish_bonus: float = 12.0,
+        death_penalty: float = 2.5,
+        max_raw_steps: int = 0,
+    ):
         super().__init__(env)
         if mode not in ("scobi", "mix"):
             raise ValueError(f"mode must be 'scobi' or 'mix', got {mode!r}")
         self.mode = mode
-        self.dist_weight = float(dist_weight)
-        self.y_weight = float(y_weight)
+        self.prog_weight = float(prog_weight)
+        self.local_weight = float(local_weight)
+        self.env_scale = float(env_scale)
+        self.finish_bonus = float(finish_bonus)
+        self.death_penalty = float(death_penalty)
+        self.max_raw_steps = int(max_raw_steps)
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey):
         obs, env_state = self._env.reset(key)
-        py = obs.player.y.astype(jnp.float32)
-        px = obs.player.x.astype(jnp.float32) + 0.5 * obs.player.width.astype(jnp.float32)
-        lx, _ = _select_active_kangaroo_ladder(obs)
-        init_dx = jnp.abs(lx - px)
+        d0 = compute_kangaroo_path_dist_to_joey(obs, env_state)
         state = SCoBotRewardState(
             env_state=env_state,
-            reward_threshold=py,
-            prev_dist=init_dx,
+            reward_threshold=d0,          # best (minimum) floor-ladder path distance to Joey
+            prev_dist=d0,                 # previous step path distance to Joey
             has_prev=jnp.bool_(True),
             gate_latched=jnp.bool_(False),
             last_scobot_reward=jnp.float32(0.0),
+            prev_target_x=jnp.float32(0.0),  # raw step counter when max_raw_steps > 0
         )
         return obs, state
 
@@ -107,33 +170,45 @@ class KangarooSCoBotRewardWrapper(JaxatariWrapper):
     def step(self, state: SCoBotRewardState, action: chex.Array):
         obs, next_env_state, env_reward, done, info = self._env.step(state.env_state, action)
 
-        py = obs.player.y.astype(jnp.float32)
-        px = obs.player.x.astype(jnp.float32) + 0.5 * obs.player.width.astype(jnp.float32)
-        lx, _ = _select_active_kangaroo_ladder(obs)
+        d = compute_kangaroo_path_dist_to_joey(obs, next_env_state)
+        new_steps = state.prev_target_x + jnp.float32(1.0)
+        level_fin = getattr(next_env_state, "level_finished", jnp.int32(0)) == 1
+        lost_life = getattr(next_env_state, "lives", jnp.int32(3)) < getattr(state.env_state, "lives", jnp.int32(3))
+        timed_out = (new_steps >= float(self.max_raw_steps)) if self.max_raw_steps > 0 else jnp.bool_(False)
+        ep_done = jnp.logical_or(done, jnp.logical_or(level_fin, timed_out))
 
-        # 1. New lowest y-coordinate reached (climbing upward toward joey!)
-        delta_y = state.reward_threshold - jnp.abs(py)
-        y_coord_reward = jnp.where(delta_y > 0.0, delta_y, 0.0)
-        new_threshold = jnp.where(delta_y > 0.0, jnp.abs(py), state.reward_threshold)
+        # 1. Strictly monotone new-best floor-ladder path progress toward the Joey
+        prog = jnp.where(~lost_life, jnp.maximum(0.0, state.reward_threshold - d), 0.0)
+        new_best = jnp.where(~lost_life, jnp.minimum(state.reward_threshold, d), state.reward_threshold)
 
-        # 2. Decreasing |D(Player, Ladder).x| (ignore >=100 floor-transition spikes verbatim)
-        curr_dx = jnp.abs(lx - px)
-        delta_dx = state.prev_dist - curr_dx
-        distance_reward = jnp.where(jnp.abs(delta_dx) < 100.0, delta_dx, 0.0)
+        # 2. Smooth local potential step gradient (guarded against respawn discontinuities)
+        local_delta = jnp.where(
+            (~lost_life) & (~ep_done) & (jnp.abs(state.prev_dist - d) < 20.0),
+            state.prev_dist - d,
+            0.0,
+        )
 
-        scobot_reward = self.y_weight * y_coord_reward + self.dist_weight * distance_reward
-        final_reward = scobot_reward if self.mode == "scobi" else (env_reward.astype(jnp.float32) + scobot_reward)
+        # 3. Goal completion (Joey rescue) & survival shaping
+        goal_term = jnp.where(level_fin, jnp.float32(self.finish_bonus), jnp.float32(0.0))
+        life_term = jnp.where(lost_life, jnp.float32(-self.death_penalty), jnp.float32(0.0))
 
-        # Reset progress tracker if episode ended or level finished
+        scobot_reward = self.prog_weight * prog + self.local_weight * local_delta + goal_term + life_term
+        final_reward = (
+            scobot_reward
+            if self.mode == "scobi"
+            else (self.env_scale * env_reward.astype(jnp.float32) + scobot_reward)
+        )
+
         next_state = SCoBotRewardState(
             env_state=next_env_state,
-            reward_threshold=jnp.where(done, py, new_threshold),
-            prev_dist=curr_dx,
+            reward_threshold=new_best,
+            prev_dist=d,
             has_prev=jnp.bool_(True),
             gate_latched=jnp.bool_(False),
             last_scobot_reward=scobot_reward,
+            prev_target_x=new_steps,
         )
-        return obs, next_state, final_reward, done, info
+        return obs, next_state, final_reward, ep_done, info
 
 
 def _select_upcoming_skiing_gate(env_state, flag_distance: float = 32.0, skier_y: float = 46.0):
@@ -187,6 +262,7 @@ class SkiingSCoBotRewardWrapper(JaxatariWrapper):
             has_prev=jnp.bool_(True),
             gate_latched=jnp.bool_(False),
             last_scobot_reward=jnp.float32(0.0),
+            prev_target_x=jnp.float32(0.0),
         )
         return obs, state
 
@@ -231,6 +307,7 @@ class SkiingSCoBotRewardWrapper(JaxatariWrapper):
             has_prev=jnp.bool_(True),
             gate_latched=jnp.where(done, jnp.bool_(False), in_gate),
             last_scobot_reward=scobot_reward,
+            prev_target_x=jnp.float32(0.0),
         )
         return obs, next_state, final_reward, done, info
 
@@ -253,6 +330,7 @@ class PongSCoBotRewardWrapper(JaxatariWrapper):
             has_prev=jnp.bool_(True),
             gate_latched=jnp.bool_(False),
             last_scobot_reward=jnp.float32(0.0),
+            prev_target_x=jnp.float32(0.0),
         )
         return obs, state
 
@@ -269,5 +347,6 @@ class PongSCoBotRewardWrapper(JaxatariWrapper):
             has_prev=jnp.bool_(True),
             gate_latched=jnp.bool_(False),
             last_scobot_reward=scobot_reward,
+            prev_target_x=jnp.float32(0.0),
         )
         return obs, next_state, final_reward, done, info
