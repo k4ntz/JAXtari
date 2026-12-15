@@ -15,6 +15,12 @@ from jaxatari.animation.scobots_concepts import (
     PRUNED_PONG_FEATURE_NAMES,
     fit_pong_scobot_tree,
 )
+from jaxatari.animation.scobots_rewards import (
+    KangarooSCoBotRewardWrapper,
+    PongSCoBotRewardWrapper,
+    SCoBotRewardState,
+    SkiingSCoBotRewardWrapper,
+)
 from jaxatari.animation.exporter import (
     record_rollout,
     record_from_pkl,
@@ -35,6 +41,10 @@ __all__ = [
     "PongSCoBotConceptExtractor",
     "PRUNED_PONG_FEATURE_NAMES",
     "fit_pong_scobot_tree",
+    "SCoBotRewardState",
+    "KangarooSCoBotRewardWrapper",
+    "SkiingSCoBotRewardWrapper",
+    "PongSCoBotRewardWrapper",
     "record_rollout",
     "record_from_pkl",
     "save_scene_bundle",
