@@ -1149,39 +1149,42 @@ def gravitar_bodies(v0: jnp.ndarray) -> jnp.ndarray:
 
 
 # ============================================================================
-# 15. MONTEZUMA'S REVENGE (Maze & Sparse — 18 acts; clean full-ladder descent!)
+# 15. MONTEZUMA'S REVENGE (Maze & Sparse — 18 acts; skull jump + key + door!)
 # ============================================================================
 MONTEZUMA_CLAUSES = [
-    {"id": "mz_c0",  "act": 5,  "act_name": "DOWN",      "head": "down_ladder_key(X)",   "text": "down_ladder_key(X) :- key_present(K), on_descent_ladder(P, L)."},
-    {"id": "mz_c1",  "act": 2,  "act_name": "UP",        "head": "up_left_ladder(X)",    "text": "up_left_ladder(X) :- key_present(K), on_left_ladder(P, L)."},
-    {"id": "mz_c2",  "act": 4,  "act_name": "LEFT",      "head": "left_to_key_path(X)",  "text": "left_to_key_path(X) :- key_present(K), target_left(P), not_on_lad_or_rope, safe_skull(P, E)."},
-    {"id": "mz_c3",  "act": 3,  "act_name": "RIGHT",     "head": "right_to_key_path(X)", "text": "right_to_key_path(X) :- key_present(K), target_right(P), not_on_lad_or_rope, safe_skull(P, E)."},
-    {"id": "mz_c4",  "act": 11, "act_name": "RIGHTFIRE", "head": "jump_onto_rope(X)",    "text": "jump_onto_rope(X) :- key_present(K), rope_right_gap(P, R)."},
-    {"id": "mz_c5",  "act": 12, "act_name": "LEFTFIRE",  "head": "jump_left_skull(X)",   "text": "jump_left_skull(X) :- skull_close_left(P, E)."},
-    {"id": "mz_c6",  "act": 11, "act_name": "RIGHTFIRE", "head": "jump_right_skull(X)",  "text": "jump_right_skull(X) :- skull_close_right(P, E)."},
-    {"id": "mz_c7",  "act": 12, "act_name": "LEFTFIRE",  "head": "jump_grab_key(X)",     "text": "jump_grab_key(X) :- key_close_left(P, K)."},
-    {"id": "mz_c8",  "act": 2,  "act_name": "UP",        "head": "up_ladder_door(X)",    "text": "up_ladder_door(X) :- no_key_in_room, on_climb_ladder(P, L)."},
-    {"id": "mz_c9",  "act": 3,  "act_name": "RIGHT",     "head": "right_to_door(X)",     "text": "right_to_door(X) :- no_key_in_room, goal_right(P), not_climbing, safe_skull(P, E)."},
-    {"id": "mz_c10", "act": 4,  "act_name": "LEFT",      "head": "left_to_door(X)",      "text": "left_to_door(X) :- no_key_in_room, goal_left(P), not_climbing, safe_skull(P, E)."},
+    {"id": "mz_c0",  "act": 5,  "act_name": "DOWN",      "head": "down_ladder(X)",      "text": "down_ladder(X) :- on_descent_ladder(P, L)."},
+    {"id": "mz_c1",  "act": 2,  "act_name": "UP",        "head": "up_ladder(X)",        "text": "up_ladder(X) :- on_climb_ladder(P, L)."},
+    {"id": "mz_c2",  "act": 0,  "act_name": "NOOP",      "head": "wait_for_skull(X)",   "text": "wait_for_skull(X) :- skull_approaching_gap(P, E)."},
+    {"id": "mz_c3",  "act": 12, "act_name": "LEFTFIRE",  "head": "jump_left_skull(X)",  "text": "jump_left_skull(X) :- skull_jump_left(P, E)."},
+    {"id": "mz_c4",  "act": 11, "act_name": "RIGHTFIRE", "head": "jump_right_skull(X)", "text": "jump_right_skull(X) :- skull_jump_right(P, E)."},
+    {"id": "mz_c5",  "act": 11, "act_name": "RIGHTFIRE", "head": "jump_right_gap(X)",   "text": "jump_right_gap(X) :- right_rope_or_top_gap(P, R)."},
+    {"id": "mz_c6",  "act": 12, "act_name": "LEFTFIRE",  "head": "jump_left_rope(X)",   "text": "jump_left_rope(X) :- has_key(P), left_rope_gap(P, R)."},
+    {"id": "mz_c7",  "act": 12, "act_name": "LEFTFIRE",  "head": "jump_grab_key(X)",    "text": "jump_grab_key(X) :- key_present(K), key_jump_zone(P, K)."},
+    {"id": "mz_c8",  "act": 4,  "act_name": "LEFT",      "head": "left_to_key(X)",      "text": "left_to_key(X) :- key_present(K), target_left(P), safe_path(P)."},
+    {"id": "mz_c9",  "act": 3,  "act_name": "RIGHT",     "head": "right_to_key(X)",     "text": "right_to_key(X) :- key_present(K), target_right(P), safe_path(P)."},
+    {"id": "mz_c10", "act": 3,  "act_name": "RIGHT",     "head": "right_to_door(X)",    "text": "right_to_door(X) :- has_key(P), goal_right(P), safe_path(P)."},
+    {"id": "mz_c11", "act": 4,  "act_name": "LEFT",      "head": "left_to_door(X)",     "text": "left_to_door(X) :- has_key(P), goal_left(P), safe_path(P)."},
 ]
 MONTEZUMA_ATOMS = [
     "key_present(K)",
     "on_descent_ladder(P, L)",
-    "on_left_ladder(P, L)",
     "on_climb_ladder(P, L)",
-    "rope_right_gap(P, R)",
+    "skull_approaching_gap(P, E)",
+    "skull_jump_left(P, E)",
+    "skull_jump_right(P, E)",
+    "right_rope_or_top_gap(P, R)",
+    "left_rope_gap(P, R)",
+    "key_jump_zone(P, K)",
     "target_left(P)",
     "target_right(P)",
-    "skull_close_left(P, E)",
-    "skull_close_right(P, E)",
-    "key_close_left(P, K)",
-    "goal_left(P)",
     "goal_right(P)",
+    "goal_left(P)",
 ]
 
 
 def montezuma_extract(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
     px, py, _, _ = squeeze_scalar_obj(obs.player)
+    p_left = jnp.asarray(obs.player.x, dtype=jnp.float32).reshape(())
     p_bot = jnp.asarray(obs.player.y, dtype=jnp.float32).reshape(()) + jnp.asarray(obs.player.height, dtype=jnp.float32).reshape(())
     kx, ky, ka = obj_center(obs.items)
     lx, ly, la = obj_center(obs.ladders)
@@ -1190,31 +1193,19 @@ def montezuma_extract(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
     l_bot = obs.ladders.y.astype(jnp.float32) + obs.ladders.height.astype(jnp.float32)
     dx, dy, da = obj_center(obs.doors)
     ex, ey, ea = obj_center(obs.enemies)
+    e_left = obs.enemies.x.astype(jnp.float32)
 
     key_present = (jnp.sum(ka) > 0.5).astype(jnp.float32)
+    has_key = 1.0 - key_present
     nkx, nky, _, _ = nearest_object(px, py, kx, ky, ka)
     ndx, ndy, _, _ = nearest_object(px, py, dx, dy, da)
 
-    on_top = smooth_lt(p_bot, 118.0, scale=4.0)
-    on_bot = smooth_gt(p_bot, 162.0, scale=4.0)
+    # Exact Room 4 vertical tiers (top floor b=93, mid platform b=136, bottom floor b=180; jump apex b=163 stays on_bot!)
+    on_top = smooth_lt(p_bot, 105.0, scale=2.0)
+    on_bot = smooth_gt(p_bot, 144.0, scale=2.5)
     on_mid = t_not(on_top) * t_not(on_bot)
 
-    on_desc_l = exists(
-        la * smooth_gt(lx, 50.0, scale=4.0) * same_x(px, lx, tol=7.0, scale=2.0)
-        * smooth_gt(p_bot, l_top - 10.0, scale=2.5) * smooth_lt(p_bot, l_bot - 0.2, scale=0.6)
-    )
-    on_left_l = exists(
-        la * smooth_lt(lx, 42.0, scale=4.0) * same_x(px, lx, tol=7.0, scale=2.0)
-        * smooth_gt(p_bot, l_top - 3.0, scale=0.8) * smooth_lt(p_bot, l_bot + 10.0, scale=2.5)
-    )
-    on_climb_l = exists(
-        la * smooth_gt(lx, 50.0, scale=4.0) * same_x(px, lx, tol=7.0, scale=2.0)
-        * smooth_gt(p_bot, l_top - 3.0, scale=0.8) * smooth_lt(p_bot, l_bot + 10.0, scale=2.5)
-    )
-
-    # Jump right onto rope when approaching the conveyor-to-rope gap (rx - px in [-2, 16]) on mid tier!
-    rope_gap = exists(ra * smooth_between(rx - px, -3.0, 15.0, scale=2.0)) * on_mid
-
+    # Exact ladder alignment matching jax_montezumarevenge.py: |player_mid_x - ladder_mid_x| <= 4
     mid_l_mask = la * smooth_between(lx, 50.0, 105.0, scale=4.0)
     r_l_mask = la * smooth_gt(lx, 105.0, scale=4.0)
     l_l_mask = la * smooth_lt(lx, 42.0, scale=4.0)
@@ -1222,33 +1213,71 @@ def montezuma_extract(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
     rlx, _, _, _ = nearest_object(px, py, lx, ly, r_l_mask)
     llx, _, _, _ = nearest_object(px, py, lx, ly, l_l_mask)
 
-    mid_tx = jnp.where(px > 44.0, rlx, nkx)
-    key_tx = on_top * mlx + on_mid * mid_tx + on_bot * llx
-    v_tl = on_left(px, key_tx, margin=3.5, scale=2.0)
-    v_tr = on_right(px, key_tx, margin=3.5, scale=2.0)
+    al_mid = exists(mid_l_mask * same_x(px, lx, tol=3.0, scale=0.6) * smooth_gt(p_bot, l_top - 6.0, scale=1.0) * smooth_lt(p_bot, l_bot + 5.0, scale=1.0))
+    al_right = exists(r_l_mask * same_x(px, lx, tol=3.0, scale=0.6) * smooth_gt(p_bot, l_top - 6.0, scale=1.0) * smooth_lt(p_bot, l_bot + 5.0, scale=1.0))
+    al_left = exists(l_l_mask * same_x(px, lx, tol=3.0, scale=0.6) * smooth_gt(p_bot, l_top - 6.0, scale=1.0) * smooth_lt(p_bot, l_bot + 5.0, scale=1.0))
 
-    # After grabbing the key on the left platform (px < 44, on_mid), climb down left ladder safely instead of falling!
-    on_left_desc = exists(
-        la * smooth_lt(lx, 42.0, scale=4.0) * same_x(px, lx, tol=7.0, scale=2.0)
-        * smooth_gt(p_bot, l_top - 10.0, scale=2.5) * smooth_lt(p_bot, l_bot - 0.2, scale=0.6)
+    # Descent ladders: seeking key -> mid (until b>=134.5) & right (until b>=179); carrying key -> left (until b>=179)
+    desc_key = jnp.maximum(
+        al_mid * smooth_lt(p_bot, 134.5, scale=0.6),
+        al_right * smooth_lt(p_bot, 179.0, scale=0.6),
     )
-    on_desc_l = jnp.where(key_present > 0.5, on_desc_l, on_left_desc)
-    # Post-key horizontal target: if on left platform (on_mid & px < 44), step back onto left ladder llx!
-    mid_door_tx = jnp.where(px < 44.0, llx, mlx)
-    door_tx = on_bot * rlx + on_mid * mid_door_tx + on_top * ndx
-    v_gl = on_left(px, door_tx, margin=3.5, scale=2.0)
-    v_gr = on_right(px, door_tx, margin=3.5, scale=2.0)
+    desc_door = al_left * smooth_lt(p_bot, 179.0, scale=0.6)
+    on_desc_l = key_present * desc_key + has_key * desc_door
 
-    # Tighter skull jump trigger (dx in [6, 17]) so Joe arcs cleanly over the 8px skull!
-    same_sk = same_y(py, ey, tol=16.0, scale=4.0) * ea
-    sk_l = exists(same_sk * smooth_between(px - ex, 6.0, 18.0, scale=2.0))
-    sk_r = exists(same_sk * smooth_between(ex - px, 6.0, 18.0, scale=2.0))
-    key_cl_l = smooth_between(px - nkx, 1.0, 22.0, scale=2.5) * smooth_lt(jnp.abs(py - nky), 28.0, scale=4.0) * key_present * t_not(on_left_l)
+    # Climb ladders: seeking key -> left (until b<=136.5); carrying key -> right (until b<=136.5) & mid (until b<=93.2)
+    climb_key = al_left * smooth_gt(p_bot, 136.5, scale=0.6)
+    climb_door = jnp.maximum(
+        al_right * smooth_gt(p_bot, 136.5, scale=0.6),
+        al_mid * smooth_gt(p_bot, 93.2, scale=0.4),
+    )
+    on_climb_l = key_present * climb_key + has_key * climb_door
 
-    v0 = jnp.array([key_present, on_desc_l, on_left_l, on_climb_l, rope_gap, v_tl, v_tr, sk_l, sk_r, key_cl_l, v_gl, v_gr], dtype=jnp.float32)
+    # Rope & top-floor gap jumps:
+    # Going right (seeking key): jump right onto & off rope (rx - px in [-4.5, 14.0])
+    # Returning on top (has_key): jump right across top-floor gap (px in [85.0, 93.0]) to right door platform!
+    on_rope = exists(ra * same_x(px, rx, tol=4.5, scale=0.8)) * smooth_between(p_bot, 96.0, 145.0, scale=2.0)
+    rope_r_jump = jnp.maximum(on_rope, exists(ra * smooth_between(rx - px, -1.0, 12.0, scale=1.0)) * on_mid) * key_present
+    top_gap_jump = has_key * on_top * smooth_between(px, 85.0, 93.0, scale=1.0) * t_not(on_climb_l)
+    right_gap = jnp.maximum(rope_r_jump, top_gap_jump)
+
+    # Returning left (has_key): jump left from right platform onto rope & off rope onto conveyor!
+    left_rope = has_key * jnp.maximum(on_rope, exists(ra * smooth_between(px - rx, 2.0, 17.0, scale=1.2)) * on_mid)
+
+    # Skull jump & 1-beat wait timing (matches exact 20-frame jump arc clearance window dx in [11.5, 14.5]!)
+    in_room_sk = ea * smooth_between(e_left, 10.0, 150.0, scale=2.0) * same_y(py, ey, tol=22.0, scale=3.0) * on_bot
+    dx_sk_l = p_left - e_left
+    dx_sk_r = e_left - p_left
+    sk_jump_l = key_present * exists(in_room_sk * smooth_between(dx_sk_l, 11.5, 14.5, scale=0.5))
+    sk_wait_l = key_present * exists(in_room_sk * smooth_between(dx_sk_l, 14.6, 18.6, scale=0.5))
+    sk_jump_r = has_key * exists(in_room_sk * smooth_between(dx_sk_r, 10.5, 13.5, scale=0.5))
+    sk_wait_r = has_key * exists(in_room_sk * smooth_between(dx_sk_r, 13.6, 18.0, scale=0.5))
+    sk_wait = jnp.maximum(sk_wait_l, sk_wait_r)
+
+    # Step 1 frame off left ladder (clears was_on_ladder & prev_is_fire), then jump left to grab key!
+    on_left_lad_x = exists(l_l_mask * same_x(px, lx, tol=3.0, scale=0.6))
+    key_jump = key_present * on_mid * smooth_lt(px, 45.0, scale=2.0) * t_not(on_left_lad_x) * smooth_between(px - nkx, -1.0, 5.5, scale=0.8)
+
+    # Horizontal targets for key phase and door return phase
+    mid_tx = jnp.where(px > 45.0, rlx, nkx)
+    key_tx = on_top * mlx + on_mid * mid_tx + on_bot * llx
+    v_tl = on_left(px, key_tx, margin=2.0, scale=1.0)
+    v_tr = on_right(px, key_tx, margin=2.0, scale=1.0)
+
+    # Return with key: left platform -> left ladder (llx) -> bottom -> right ladder (rlx) -> mid -> mid ladder (mlx) -> top -> right door (140)
+    mid_door_tx = jnp.where(px < 45.0, llx, mlx)
+    top_door_tx = jnp.float32(156.0)  # walk cleanly through right door at x=140 into Room 5
+    door_tx = on_bot * rlx + on_mid * mid_door_tx + on_top * top_door_tx
+    v_gl = on_left(px, door_tx, margin=2.0, scale=1.0)
+    v_gr = on_right(px, door_tx, margin=2.0, scale=1.0)
+
+    v0 = jnp.array([
+        key_present, on_desc_l, on_climb_l, sk_wait, sk_jump_l, sk_jump_r,
+        right_gap, left_rope, key_jump, v_tl, v_tr, v_gr, v_gl,
+    ], dtype=jnp.float32)
     cobs = _pad_critic_obs([
         jnp.array([px / 160.0, py / 210.0, key_present, (nkx - px) / 160.0, (nky - py) / 210.0,
-                   (ndx - px) / 160.0, (ndy - py) / 210.0]),
+                   (ndx - px) / 160.0, (ndy - py) / 210.0, on_top, on_mid, on_bot]),
         (lx - px) / 160.0, (ly - py) / 210.0, la,
         (ex - px) / 160.0, (ey - py) / 210.0, ea,
     ])
@@ -1256,24 +1285,64 @@ def montezuma_extract(obs) -> Tuple[jnp.ndarray, jnp.ndarray]:
 
 
 def montezuma_bodies(v0: jnp.ndarray) -> jnp.ndarray:
-    kp, descl, leftl, clmbl, rgap, tl, tr, skl, skr, kcl, gl, gr = [v0[i] for i in range(12)]
-    safe = t_not(jnp.maximum(skl, skr))
-    nok = t_not(kp)
-    busy_k = jnp.maximum(jnp.maximum(descl, leftl), rgap)
-    busy_d = jnp.maximum(clmbl, descl)
+    kp, descl, clmbl, skw, skjl, skjr, rgap, lrope, kjump, tl, tr, gr, gl = [v0[i] for i in range(13)]
+    hk = t_not(kp)
+    # Priority mask: vertical ladder / skull timing / gap jumps suppress horizontal walking
+    special = jnp.maximum(
+        jnp.maximum(jnp.maximum(descl, clmbl), jnp.maximum(skw, jnp.maximum(skjl, skjr))),
+        jnp.maximum(jnp.maximum(rgap, lrope), kjump),
+    )
+    safe = t_not(special)
     return jnp.array([
         descl,
-        kp * leftl,
-        kp * tl * t_not(busy_k) * safe,
-        kp * tr * t_not(busy_k) * safe,
-        kp * rgap,
-        skl,
-        skr,
-        kcl,
-        nok * clmbl,
-        nok * gr * t_not(busy_d) * safe,
-        nok * gl * t_not(busy_d) * safe,
+        clmbl,
+        skw,
+        skjl,
+        skjr,
+        rgap,
+        lrope,
+        kjump,
+        kp * tl * safe,
+        kp * tr * safe,
+        hk * gr * safe,
+        hk * gl * safe,
     ], dtype=jnp.float32)
+
+
+def montezuma_progress_potential(state) -> jnp.ndarray:
+    """Training-only Room 4 progress potential Phi(s) in [0, 7] for dense PPO shaping.
+    Evaluation ALWAYS uses 100% unmodified sparse game score (+100 key, +300 door).
+    """
+    px = state.player_x.astype(jnp.float32) + 4.0
+    p_bot = state.player_y.astype(jnp.float32) + 20.0 + 47.0  # matches obs_y space
+    has_key = (state.inventory[0] > 0).astype(jnp.float32)
+    room_done = (state.room_id != 4).astype(jnp.float32)
+    on_top = (p_bot < 105.0).astype(jnp.float32)
+    on_bot = (p_bot > 144.0).astype(jnp.float32)
+    on_mid = (1.0 - on_top) * (1.0 - on_bot)
+
+    # Key-seeking progress (0 -> 3.0)
+    p_key_top = 0.3 * (1.0 - jnp.clip(jnp.abs(px - 80.0) / 80.0, 0.0, 1.0))
+    p_key_mid_r = 0.5 + 0.7 * jnp.clip((px - 75.0) / 65.0, 0.0, 1.0)
+    p_key_bot = 1.3 + 1.0 * jnp.clip((136.0 - px) / 115.0, 0.0, 1.0)
+    p_key_mid_l = 2.4 + 0.5 * jnp.clip((35.0 - px) / 25.0, 0.0, 1.0)
+    phi_seek = (
+        on_top * p_key_top
+        + on_mid * jnp.where(px > 45.0, p_key_mid_r, p_key_mid_l)
+        + on_bot * p_key_bot
+    )
+
+    # Door-return progress after key (3.5 -> 6.5)
+    p_ret_mid_l = 3.5 + 0.3 * jnp.clip((px - 10.0) / 16.0, 0.0, 1.0)
+    p_ret_bot = 3.9 + 1.0 * jnp.clip((px - 20.0) / 120.0, 0.0, 1.0)
+    p_ret_mid_r = 5.0 + 0.7 * jnp.clip((138.0 - px) / 60.0, 0.0, 1.0)
+    p_ret_top = 5.8 + 0.8 * jnp.clip((px - 75.0) / 70.0, 0.0, 1.0)
+    phi_ret = (
+        on_mid * jnp.where(px < 45.0, p_ret_mid_l, p_ret_mid_r)
+        + on_bot * p_ret_bot
+        + on_top * p_ret_top
+    )
+    return jnp.where(room_done > 0.5, jnp.float32(7.5), jnp.where(has_key > 0.5, phi_ret, phi_seek))
 
 
 # ============================================================================

@@ -28,7 +28,7 @@ import jaxatari
 # Support running directly as script or module
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from nudge_jax15.functors import compile_clause_action_map, logic_policy_forward
-from nudge_jax15.game_specs import JAX15_ORDER, JAX15_SPECS, GameLogicSpec
+from nudge_jax15.game_specs import JAX15_ORDER, JAX15_SPECS, GameLogicSpec, montezuma_progress_potential
 
 
 # ============================================================================
@@ -189,9 +189,16 @@ def build_trainers(raw_env, spec: GameLogicSpec, act_clause_mask: jnp.ndarray, n
     _, c0 = spec.extract_fn(o0)
     cobs_dim = int(c0.shape[0])
 
-    # Auto-reset helper inside rollout scan
+    # Auto-reset helper inside rollout scan (training-only potential shaping for sparse Montezuma)
+    is_montezuma = spec.name == "montezumarevenge"
+
     def step_with_autoreset(st, act, key):
         nob, nst, r, d = step_fn(st, act)
+        if is_montezuma:
+            phi_old = montezuma_progress_potential(st)
+            phi_new = montezuma_progress_potential(nst)
+            lost_life = (nst.lives.reshape(()) < st.lives.reshape(())).astype(jnp.float32)
+            r = r + jnp.where(d, jnp.float32(0.0), 8.0 * (phi_new - phi_old) - 30.0 * lost_life)
         rob, rst = reset_fn(key)
         ob_out = jax.tree_util.tree_map(lambda a, b: jnp.where(d, a, b), rob, nob)
         st_out = jax.tree_util.tree_map(lambda a, b: jnp.where(d, a, b), rst, nst)
