@@ -39,6 +39,7 @@ import optax
 import jaxatari
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from nudge_jax15.blendrl_specs import BLEND_OVERRIDES, apply_training_reward_shaping
 from nudge_jax15.functors import compile_clause_action_map, logic_policy_forward
 from nudge_jax15.game_specs import (
     JAX15_ORDER,
@@ -236,36 +237,56 @@ def train_and_eval_blendrl_game(
     eval_mods: bool = True,
 ) -> dict:
     spec: GameLogicSpec = JAX15_SPECS[game_id]
-    blend_cfg = BLEND_RULES[game_id]
-    react_indices = tuple(blend_cfg["react_indices"])
+    override = BLEND_OVERRIDES.get(game_id)
+
+    if override is not None:
+        clauses = override.clauses
+        blend_cfg = override.blend_rules
+        bodies_fn = override.bodies_fn
+        n_updates = override.train_updates
+        n_envs = max(n_envs, override.n_envs)
+        neural_hidden = override.neural_hidden
+        warmup_updates = int(round(n_updates * override.warmup_frac))
+        init_blend_w = jnp.array(override.init_blend_w, dtype=jnp.float32)
+
+        def extract_with_react(ob):
+            return override.extract_fn(ob)
+    else:
+        clauses = spec.clauses
+        blend_cfg = BLEND_RULES[game_id]
+        react_indices = tuple(blend_cfg["react_indices"])
+        bodies_fn = spec.bodies_fn
+        n_updates = spec.train_updates
+        neural_hidden = 64
+        warmup_updates = 0
+        init_blend_w = jnp.array([1.2, 1.5, -0.15], dtype=jnp.float32)
+
+        def extract_with_react(ob):
+            v0, cobs = spec.extract_fn(ob)
+            br = compute_reactive_trigger(v0, react_indices)
+            return v0, cobs, br
 
     raw_env = jaxatari.make(game_id)
     reset_fn, step_fn = make_fs4_fns(raw_env, frame_skip=4)
     v_reset = jax.vmap(reset_fn)
-    v_extract = jax.vmap(spec.extract_fn)
-    v_bodies = jax.vmap(spec.bodies_fn)
-    act_clause_mask = compile_clause_action_map(spec.clauses, spec.n_actions)
+    v_extract = jax.vmap(extract_with_react)
+    v_bodies = jax.vmap(bodies_fn)
+    act_clause_mask = compile_clause_action_map(clauses, spec.n_actions)
 
     T = spec.rollout_len
-    n_updates = spec.train_updates
     n_act = spec.n_actions
-    n_clauses = len(spec.clauses)
-    is_montezuma = game_id == "montezumarevenge"
+    n_clauses = len(clauses)
+    use_override = override is not None
 
     # Probe dims once
     o0, _ = raw_env.reset(jrandom.PRNGKey(0))
-    v0_0, c0 = spec.extract_fn(o0)
+    v0_0, c0, _ = extract_with_react(o0)
     cobs_dim = int(c0.shape[0])
-    phi0, _ = build_concept_vec(spec, o0, jnp.zeros_like(c0))
-    phi_dim = int(phi0.shape[0])
+    phi_dim = int(v0_0.shape[0] + 2 * cobs_dim)
 
-    def step_with_autoreset(st, act, key):
+    def step_with_autoreset(ob, st, act, key):
         nob, nst, r, d = step_fn(st, act)
-        if is_montezuma:
-            phi_old = montezuma_progress_potential(st)
-            phi_new = montezuma_progress_potential(nst)
-            lost_life = (nst.lives.reshape(()) < st.lives.reshape(())).astype(jnp.float32)
-            r = r + jnp.where(d, jnp.float32(0.0), 8.0 * (phi_new - phi_old) - 30.0 * lost_life)
+        r = apply_training_reward_shaping(game_id, st, ob, act, nst, nob, r, d)
         rob, rst = reset_fn(key)
         ob_out = jax.tree_util.tree_map(lambda a, b: jnp.where(d, a, b), rob, nob)
         st_out = jax.tree_util.tree_map(lambda a, b: jnp.where(d, a, b), rst, nst)
@@ -275,12 +296,11 @@ def train_and_eval_blendrl_game(
 
     def make_init_params(key):
         k1, k2 = jrandom.split(key, 2)
-        ac = init_scobot_ac(k1, phi_dim, n_act, hidden=64)
+        ac = init_scobot_ac(k1, phi_dim, n_act, hidden=neural_hidden)
         oc_ac = init_scobot_ac(k2, cobs_dim, n_act, hidden=64)
         return {
             "W_logic": jnp.zeros((n_clauses,), dtype=jnp.float32),
-            # Initialize symbolic blender: neural favored on reactive triggers, logic favored on planning
-            "blend_w": jnp.array([1.2, 1.5, -0.15], dtype=jnp.float32),
+            "blend_w": init_blend_w,
             "neural_actor": ac["actor"],
             "neural_critic": ac["critic"],
             "oc_critic": oc_ac["critic"],
@@ -288,19 +308,22 @@ def train_and_eval_blendrl_game(
 
     # Distinct learning rates (BlendRL Table 3: separate rates for logic, blender, neural)
     total_grad_steps = max(1, n_updates * 4 * 4)
+    logic_lr = override.logic_lr if use_override else 0.05
+    neural_lr = 1.0e-3 if use_override else 4.0e-4
+    blend_lr = 0.015 if use_override else 0.03
     opt = optax.multi_transform(
         {
             "logic": optax.chain(
                 optax.clip_by_global_norm(0.5),
-                optax.adam(optax.cosine_decay_schedule(0.05, total_grad_steps, alpha=0.15)),
+                optax.adam(optax.cosine_decay_schedule(logic_lr, total_grad_steps, alpha=0.15)),
             ),
             "blend": optax.chain(
                 optax.clip_by_global_norm(0.5),
-                optax.adam(optax.cosine_decay_schedule(0.03, total_grad_steps, alpha=0.15)),
+                optax.adam(optax.cosine_decay_schedule(blend_lr, total_grad_steps, alpha=0.15)),
             ),
             "neural": optax.chain(
                 optax.clip_by_global_norm(0.5),
-                optax.adam(optax.cosine_decay_schedule(4e-4, total_grad_steps, alpha=0.12)),
+                optax.adam(optax.cosine_decay_schedule(neural_lr, total_grad_steps, alpha=0.12)),
             ),
         },
         param_labels={
@@ -313,16 +336,15 @@ def train_and_eval_blendrl_game(
     )
 
     @jax.jit
-    def update_step(params, opt_st, obs_mean, obs_var, obs_cnt, obs, env_st, prev_cobs, rng):
+    def update_step(params, opt_st, obs_mean, obs_var, obs_cnt, obs, env_st, prev_cobs, rng, blend_lr_mult):
         def rollout_step(carry, _):
             ob, st, pc, k = carry
             k, k_act, k_rst = jrandom.split(k, 3)
-            v0, cobs = v_extract(ob)
+            v0, cobs, b_react = v_extract(ob)
             delta = cobs - pc
             phi_raw = jnp.nan_to_num(jnp.concatenate([v0, cobs, delta], axis=-1), nan=0.0, posinf=1.0, neginf=-1.0)
             phi_norm = jnp.clip((phi_raw - obs_mean) / jnp.sqrt(obs_var + 1e-4), -5.0, 5.0)
             bodies = v_bodies(v0)
-            b_react = jax.vmap(lambda vv: compute_reactive_trigger(vv, react_indices))(v0)
 
             pi_b, lp_b, val_b, beta_b, _, _ = jax.vmap(
                 lambda pn, co, bd, br: blend_policy_forward(params, pn, co, bd, br, act_clause_mask)
@@ -332,7 +354,7 @@ def train_and_eval_blendrl_game(
             act_lp = jnp.take_along_axis(lp_b, acts[:, None], axis=-1).squeeze(-1)
 
             rst_keys = jrandom.split(k_rst, n_envs)
-            nob, nst, r, d = v_step_auto(st, acts, rst_keys)
+            nob, nst, r, d = v_step_auto(ob, st, acts, rst_keys)
             next_pc = jnp.where(d[:, None], jnp.zeros_like(cobs), cobs)
             return (nob, nst, next_pc, k), (phi_raw, cobs, bodies, b_react, acts, act_lp, val_b, r, d, beta_b)
 
@@ -352,10 +374,9 @@ def train_and_eval_blendrl_game(
         new_var = (obs_var * obs_cnt + b_var * b_cnt + (diff ** 2) * (obs_cnt * b_cnt / tot_cnt)) / tot_cnt
 
         # Bootstrap last hybrid value
-        lv0, lcobs = v_extract(obs_next)
+        lv0, lcobs, lbreact = v_extract(obs_next)
         lphi = jnp.nan_to_num(jnp.concatenate([lv0, lcobs, lcobs - pc_next], axis=-1), nan=0.0, posinf=1.0, neginf=-1.0)
         lphi_n = jnp.clip((lphi - new_mean) / jnp.sqrt(new_var + 1e-4), -5.0, 5.0)
-        lbreact = jax.vmap(lambda vv: compute_reactive_trigger(vv, react_indices))(lv0)
         lbeta = jax.vmap(lambda br: compute_beta(params["blend_w"], br))(lbreact)
         last_val = lbeta * apply_scobot_critic(params["neural_critic"], lphi_n) + (1.0 - lbeta) * apply_scobot_critic(
             params["oc_critic"], lcobs
@@ -432,8 +453,18 @@ def train_and_eval_blendrl_game(
                     return pi_loss + 0.5 * v_loss - 0.01 * act_ent - 0.012 * blend_ent + w_reg
 
                 grads = jax.grad(loss_fn)(p2)
+                # Freeze blend_w during warmup so pi_neural receives full on-policy reactive gradients
+                grads = {**grads, "blend_w": grads["blend_w"] * blend_lr_mult}
                 updates, o2 = opt.update(grads, o2, p2)
                 p2 = optax.apply_updates(p2, updates)
+                if use_override:
+                    # Preserve faithful positive symbolic-blender semantics (no single-policy bias collapse)
+                    bw_c = jnp.array([
+                        jnp.clip(p2["blend_w"][0], 1.6, 3.6),
+                        jnp.clip(p2["blend_w"][1], 1.6, 3.6),
+                        jnp.clip(p2["blend_w"][2], -0.35, 0.25),
+                    ])
+                    p2 = {**p2, "blend_w": bw_c, "W_logic": jnp.clip(p2["W_logic"], -0.25, 2.5)}
                 return (p2, o2), None
 
             (p_in, o_in), _ = jax.lax.scan(mb_step, (p_in, o_in), jnp.arange(4))
@@ -459,13 +490,12 @@ def train_and_eval_blendrl_game(
             def loop_body(carry, _):
                 ob, st, prev_c, ret, fin, k, b_sum, b_cnt, br_sum, br_cnt, bc_sum, bc_cnt = carry
                 k, k_act = jrandom.split(k)
-                v0, cobs = v_extract(ob)
+                v0, cobs, b_react = v_extract(ob)
                 phi = jnp.nan_to_num(
                     jnp.concatenate([v0, cobs, cobs - prev_c], axis=-1), nan=0.0, posinf=1.0, neginf=-1.0
                 )
                 phi_n = jnp.clip((phi - obs_mean) / jnp.sqrt(obs_var + 1e-4), -5.0, 5.0)
                 bodies = v_bodies(v0)
-                b_react = jax.vmap(lambda vv: compute_reactive_trigger(vv, react_indices))(v0)
 
                 pi_b, lp_b, _, beta_b, _, _ = jax.vmap(
                     lambda pn, co, bd, br: blend_policy_forward(params, pn, co, bd, br, act_clause_mask)
@@ -545,21 +575,26 @@ def train_and_eval_blendrl_game(
         best_seed_ret = -1e18
         best_seed_state = (params, obs_mean, obs_var)
 
-        # Eval at step 0
+        # Eval at step 0 (logged for curve; for override games require trained post-warmup checkpoint selection!)
         r0, _, _, _ = eval_base_fn(params, obs_mean, obs_var, jrandom.PRNGKey(700 + s_idx), True)
         sc0 = float(jnp.mean(r0))
         curve.append(round(sc0, 2))
-        best_seed_ret = sc0
+        if not use_override:
+            best_seed_ret = sc0
 
         for u in range(1, n_updates + 1):
+            b_mult = jnp.float32(0.0 if u <= warmup_updates else 1.0)
             params, opt_st, obs_mean, obs_var, obs_cnt, obs, env_st, prev_cobs, rng, _ = update_step(
-                params, opt_st, obs_mean, obs_var, obs_cnt, obs, env_st, prev_cobs, rng
+                params, opt_st, obs_mean, obs_var, obs_cnt, obs, env_st, prev_cobs, rng, b_mult
             )
-            if u in eval_points:
+            do_curve = u in eval_points
+            do_ckpt = use_override and (u >= warmup_updates) and (u % 5 == 0 or u == n_updates)
+            if do_curve or do_ckpt:
                 ru, _, _, _ = eval_base_fn(params, obs_mean, obs_var, jrandom.PRNGKey(700 + s_idx * 31 + u), True)
                 scu = float(jnp.mean(ru))
-                curve.append(round(scu, 2))
-                if scu >= best_seed_ret:
+                if do_curve:
+                    curve.append(round(scu, 2))
+                if (not use_override or u >= warmup_updates) and scu >= best_seed_ret:
                     best_seed_ret = scu
                     best_seed_state = (params, obs_mean, obs_var)
 

@@ -25,6 +25,7 @@ from PIL import Image
 import jaxatari
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from nudge_jax15.blendrl_specs import BLEND_OVERRIDES
 from nudge_jax15.functors import compile_clause_action_map, logic_policy_forward
 from nudge_jax15.game_specs import JAX15_ORDER, JAX15_SPECS
 from nudge_jax15.run_blendrl_jax15 import (
@@ -38,6 +39,13 @@ from nudge_jax15.trainer import make_fs4_fns
 RESULTS_JSON = "/Users/kantoz/.gemini/antigravity-cli/brain/8874ac4a-2c5e-4451-b240-1080a2470d0d/scratch/blendrl_jax15_results.json"
 CKPT_DIR = "/Users/kantoz/.gemini/antigravity-cli/brain/8874ac4a-2c5e-4451-b240-1080a2470d0d/scratch/blendrl_ckpts"
 OUT_DIR = "/Users/kantoz/Documents/k4ntz.github.io/public/data/blendrl_fig1"
+
+# Start step (fs4 frames) to capture the richest 256-frame neuro-symbolic switching arc
+HIGHLIGHT_STARTS = {
+    "kangaroo": 75,    # Ladders (Logic) -> Monkey Punch +200 (Neural β=0.91) -> Joey Rescue +1,600 (Logic)
+    "seaquest": 230,   # Shark/Sub rapid fire & torpedo weave (Neural β=0.97) -> 6-Diver Surface Rescue (Logic β=0.18)
+    "frostbite": 750,  # Level 3->4 (+1,990 pts): Crab/Goose/Bear evasion (Neural β=0.86) <-> Igloo Entry (Logic β=0.18)
+}
 
 NUM_FRAMES = 256
 SHEET_COLS = 16
@@ -82,17 +90,32 @@ def load_ckpt(game_id: str, cobs_dim: int) -> Tuple[dict, jnp.ndarray, jnp.ndarr
 
 def export_game(game_id: str, res_entry: dict) -> Tuple[float, float]:
     spec = JAX15_SPECS[game_id]
-    blend_cfg = BLEND_RULES[game_id]
-    react_indices = tuple(blend_cfg["react_indices"])
+    override = BLEND_OVERRIDES.get(game_id)
+    if override is not None:
+        clauses = override.clauses
+        blend_cfg = override.blend_rules
+        bodies_fn = override.bodies_fn
+
+        def extract_with_react(ob):
+            return override.extract_fn(ob)
+    else:
+        clauses = spec.clauses
+        blend_cfg = BLEND_RULES[game_id]
+        react_indices = tuple(blend_cfg["react_indices"])
+        bodies_fn = spec.bodies_fn
+
+        def extract_with_react(ob):
+            v0, cobs = spec.extract_fn(ob)
+            return v0, cobs, compute_reactive_trigger(v0, react_indices)
 
     raw_env = jaxatari.make(game_id)
     reset_fn, step_fn = make_fs4_fns(raw_env, frame_skip=4)
     step_jit = jax.jit(step_fn)
     render_jit = jax.jit(raw_env.render)
-    act_mask = compile_clause_action_map(spec.clauses, spec.n_actions)
+    act_mask = compile_clause_action_map(clauses, spec.n_actions)
 
     o0, _ = raw_env.reset(jrandom.PRNGKey(0))
-    _, c0 = spec.extract_fn(o0)
+    _, c0, _ = extract_with_react(o0)
     cobs_dim = int(c0.shape[0])
 
     params, obs_mean, obs_var = load_ckpt(game_id, cobs_dim)
@@ -100,13 +123,12 @@ def export_game(game_id: str, res_entry: dict) -> Tuple[float, float]:
 
     @jax.jit
     def infer_step(ob, prev_c):
-        v0, cobs = spec.extract_fn(ob)
+        v0, cobs, b_react = extract_with_react(ob)
         phi = jnp.nan_to_num(
             jnp.concatenate([v0, cobs, cobs - prev_c], axis=-1), nan=0.0, posinf=1.0, neginf=-1.0
         )
         phi_n = jnp.clip((phi - obs_mean) / jnp.sqrt(obs_var + 1e-4), -5.0, 5.0)
-        bodies = spec.bodies_fn(v0)
-        b_react = compute_reactive_trigger(v0, react_indices)
+        bodies = bodies_fn(v0)
         pi_b, _, _, beta, pi_n, pi_l = blend_policy_forward(
             params, phi_n, cobs, bodies, b_react, act_mask
         )
@@ -115,7 +137,7 @@ def export_game(game_id: str, res_entry: dict) -> Tuple[float, float]:
 
     # Pick display actions (compact 5-6 most relevant actions)
     act_name_map = {}
-    for c in spec.clauses:
+    for c in clauses:
         act_name_map[int(c["act"])] = c["act_name"]
     for a_i in range(spec.n_actions):
         if a_i not in act_name_map and a_i < len(ATARI_ACTION_NAMES):
@@ -129,6 +151,18 @@ def export_game(game_id: str, res_entry: dict) -> Tuple[float, float]:
     score_acc = 0.0
     action_usage_neural = {}
     action_usage_logic = {}
+
+    # Fast-forward to highlight window if specified so the 256-frame clip showcases rich System 1 <-> System 2 switching
+    start_step = HIGHLIGHT_STARTS.get(game_id, 0)
+    for pre_t in range(start_step):
+        pi_b, _, _, _, _, _, cobs = infer_step(obs, prev_c)
+        act = int(np.argmax(np.asarray(pi_b, dtype=np.float32)))
+        obs, state, r, d = step_jit(state, act)
+        score_acc += float(r)
+        prev_c = jnp.zeros_like(cobs) if bool(d) else cobs
+        if bool(d):
+            obs, state = reset_fn(jrandom.PRNGKey(200 + pre_t))
+            score_acc = 0.0
 
     for t in range(NUM_FRAMES):
         img = np.asarray(render_jit(state), dtype=np.uint8)
@@ -206,7 +240,7 @@ def export_game(game_id: str, res_entry: dict) -> Tuple[float, float]:
         "blendRules": blend_cfg,
         "clauses": [
             {"head": c["head"], "text": c["text"], "act": c["act_name"], "w": w_sig[i]}
-            for i, c in enumerate(spec.clauses)
+            for i, c in enumerate(clauses)
         ],
         "actionDist": {
             "neural": sorted(action_usage_neural.items(), key=lambda kv: -kv[1])[:5],
@@ -235,12 +269,17 @@ def export_game(game_id: str, res_entry: dict) -> Tuple[float, float]:
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--games", type=str, default="")
+    args = parser.parse_args()
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(RESULTS_JSON) as f:
         res = json.load(f)
+    target_games = [g.strip() for g in args.games.split(",") if g.strip()] if args.games else list(JAX15_ORDER)
     t0 = time.perf_counter()
     tot_w, tot_j = 0.0, 0.0
-    for g in JAX15_ORDER:
+    for g in target_games:
         if g not in res:
             continue
         wkb, jkb = export_game(g, res[g])
