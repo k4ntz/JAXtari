@@ -215,7 +215,7 @@ def train_and_eval_space(
                 for i in idx_sub
             ]
 
-        if game in ("pong", "boxing"):
+        if True:
             CKPT_DIR.mkdir(parents=True, exist_ok=True)
             ckpt_path = CKPT_DIR / f"{game}_{mode.replace('+', '_')}_params.msgpack"
             ckpt_path.write_bytes(flax_ser.to_bytes(params))
@@ -535,10 +535,20 @@ def main():
     parser.add_argument("--slat-steps", type=int, default=350)
     parser.add_argument("--merge", action="store_true")
     parser.add_argument("--patch-mode", type=str, default=None)
+    parser.add_argument("--save-ckpt-only", action="store_true")
     args = parser.parse_args()
 
     if args.merge:
         merge_results()
+        return
+
+    if args.save_ckpt_only:
+        for g in args.games:
+            ds = generate_game_dataset(g, n_train_stacks=256, n_test_stacks=64, T=4, img_size=64, G=16, seed=0)
+            for mode in ["space", "space+m", "space+moc"]:
+                r = train_and_eval_space(ds, mode=mode, seed=0, steps=args.space_steps)
+                d, rp = r["det"], r["rep"]
+                print(f"[ckpt {g:13s} {mode:9s}] F1={d['f1']:5.1f} AMI={rp['ami']:5.1f} 16s={rp['fsa_16']:5.1f} ({r['elapsed_sec']}s)", flush=True)
         return
 
     for g in args.games:
