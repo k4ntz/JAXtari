@@ -37,7 +37,7 @@ from sklearn.decomposition import PCA
 from sklearn.linear_model import RidgeClassifier
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dataset import GAME_CLASSES, GAME_DISPLAY_NAMES, MOC_GAMES, generate_game_dataset
+from dataset import ALL_GAMES, GAME_CLASSES, GAME_DISPLAY_NAMES, JAX15_GAMES, MOC_GAMES, generate_game_dataset
 from metrics import (
     compute_misalignment,
     evaluate_detection,
@@ -62,6 +62,8 @@ CKPT_DIR = RESULTS_DIR / "checkpoints"
 def get_k_fg(game: str) -> int:
     if game == "spaceinvaders":
         return 44
+    if game == "frostbite":
+        return 24
     if game == "phoenix":
         return 20
     return 16
@@ -86,7 +88,7 @@ def train_and_eval_space(
     K_fg = get_k_fg(game)
     model = SpaceMOC(G=16, K_fg=K_fg, img_size=64, glimpse_size=12, z_what_dim=32, fg_sigma=0.15, bg_sigma=0.15)
 
-    key = jax.random.PRNGKey(seed * 97 + MOC_GAMES.index(game) * 13)
+    key = jax.random.PRNGKey(seed * 97 + ALL_GAMES.index(game) * 13)
     key, ik, rk = jax.random.split(key, 3)
     params = model.init(ik, jnp.zeros((B * T, 64, 64, 3)), rk, train=True)
     sched = optax.cosine_decay_schedule(lr, steps, alpha=0.1)
@@ -151,7 +153,7 @@ def train_and_eval_space(
         pb = z_where_to_boxes(zw_f, zp_f, threshold=0.5)
         return evaluate_detection(pb, ds["gt_boxes_test"])
 
-    rng_np = np.random.default_rng(seed * 1009 + MOC_GAMES.index(game))
+    rng_np = np.random.default_rng(seed * 1009 + ALL_GAMES.index(game))
     n_tr = ds["train_rgb"].shape[0]
     eval_points = [25, 50, 75, 100, 150, 200, 300, steps]
     curve: List[Dict] = []
@@ -268,7 +270,7 @@ def train_and_eval_slat(
     T = ds["train_rgb"].shape[1]
     model = SlotAttentionMOC(num_slots=8, slot_dim=32, iters=3, img_size=64)
 
-    key = jax.random.PRNGKey(seed * 131 + MOC_GAMES.index(game) * 19 + 7)
+    key = jax.random.PRNGKey(seed * 131 + ALL_GAMES.index(game) * 19 + 7)
     key, ik, rk = jax.random.split(key, 3)
     params = model.init(ik, jnp.zeros((B * T, 64, 64, 3)), rk, train=True)
     sched = optax.cosine_decay_schedule(lr, steps, alpha=0.1)
@@ -294,7 +296,7 @@ def train_and_eval_slat(
     def eval_batch(params, x):
         return model.apply(params, x, jax.random.PRNGKey(0), train=False)
 
-    rng_np = np.random.default_rng(seed * 2003 + MOC_GAMES.index(game))
+    rng_np = np.random.default_rng(seed * 2003 + ALL_GAMES.index(game))
     n_tr = ds["train_rgb"].shape[0]
     t0 = time.time()
     for s in range(1, steps + 1):
@@ -413,8 +415,9 @@ def run_game(game: str, space_seeds: List[int], slat_seeds: List[int], space_ste
     if patch_mode and (RESULTS_DIR / f"{game}.json").exists():
         game_res = json.loads((RESULTS_DIR / f"{game}.json").read_text())
         visuals = json.loads((RESULTS_DIR / f"{game}_visuals.json").read_text())
-        space_modes = [patch_mode] if patch_mode in ("space", "space+m", "space+moc") else []
-        slat_modes = [patch_mode] if patch_mode in ("slat", "slat+moc") else []
+        req_modes = [m.strip() for m in patch_mode.split(",") if m.strip()]
+        space_modes = [m for m in req_modes if m in ("space", "space+m", "space+moc")]
+        slat_modes = [m for m in req_modes if m in ("slat", "slat+moc")]
     else:
         # Save crisp sample RGB frames for visual web inspection
         sample_meta = []
@@ -485,45 +488,63 @@ def run_game(game: str, space_seeds: List[int], slat_seeds: List[int], space_ste
     print(f"  -> Saved results/{game}.json & results/{game}_visuals.json", flush=True)
 
 
+def _compute_scope_summary(gs: List[Dict]) -> Dict:
+    if not gs:
+        return {}
+    out: Dict = {"n_games": len(gs), "of_f1": round(float(np.mean([x["of_teacher"]["f1"] for x in gs])), 2)}
+    for m in ["space", "space+m", "space+moc"]:
+        out[m] = {
+            "f1": round(float(np.mean([x["space_models"][m]["det"]["f1"]["mean"] for x in gs])), 2),
+            "count_acc": round(float(np.mean([x["space_models"][m]["det"]["count_acc"]["mean"] for x in gs])), 2),
+            "avg_ap": round(float(np.mean([x["space_models"][m]["det"]["avg_ap"]["mean"] for x in gs])), 2),
+            "ami": round(float(np.mean([x["space_models"][m]["rep"]["ami"]["mean"] for x in gs])), 2),
+            "fsa_1": round(float(np.mean([x["space_models"][m]["rep"]["fsa_1"]["mean"] for x in gs])), 2),
+            "fsa_4": round(float(np.mean([x["space_models"][m]["rep"]["fsa_4"]["mean"] for x in gs])), 2),
+            "fsa_16": round(float(np.mean([x["space_models"][m]["rep"]["fsa_16"]["mean"] for x in gs])), 2),
+            "fsa_64": round(float(np.mean([x["space_models"][m]["rep"]["fsa_64"]["mean"] for x in gs])), 2),
+            "cluster_acc": round(float(np.mean([x["space_models"][m]["rep"]["cluster_acc"]["mean"] for x in gs])), 2),
+        }
+    for m in ["slat", "slat+moc"]:
+        out[m] = {
+            "fg_ari": round(float(np.mean([x["slat_models"][m]["fg_ari"]["mean"] for x in gs])), 2),
+            "ami": round(float(np.mean([x["slat_models"][m]["rep"]["ami"]["mean"] for x in gs])), 2),
+            "fsa_1": round(float(np.mean([x["slat_models"][m]["rep"]["fsa_1"]["mean"] for x in gs])), 2),
+            "fsa_16": round(float(np.mean([x["slat_models"][m]["rep"]["fsa_16"]["mean"] for x in gs])), 2),
+        }
+    return out
+
+
 def merge_results():
-    merged = {"games": {}, "summary": {}}
+    merged = {"games": {}, "summary": {}, "summary_jax15": {}, "summary_moc8": {}}
     visuals = {"games": {}}
-    for g in MOC_GAMES:
+    # Preserve existing downstream_rl if already present
+    existing_rl = None
+    main_p = RESULTS_DIR / "moc_jax_results.json"
+    if main_p.exists():
+        existing_rl = json.loads(main_p.read_text()).get("downstream_rl")
+
+    for g in ALL_GAMES:
         p = RESULTS_DIR / f"{g}.json"
         if p.exists():
-            merged["games"][g] = json.loads(p.read_text())
+            d = json.loads(p.read_text())
+            d["in_jax15"] = g in JAX15_GAMES
+            d["in_moc8"] = g in MOC_GAMES
+            merged["games"][g] = d
         vp = RESULTS_DIR / f"{g}_visuals.json"
         if vp.exists():
             visuals["games"][g] = json.loads(vp.read_text())
 
-    # Compute 8-game macro averages across all present games
-    gs = list(merged["games"].values())
-    if gs:
-        merged["summary"]["of_f1"] = round(float(np.mean([x["of_teacher"]["f1"] for x in gs])), 2)
-        for m in ["space", "space+m", "space+moc"]:
-            merged["summary"][m] = {
-                "f1": round(float(np.mean([x["space_models"][m]["det"]["f1"]["mean"] for x in gs])), 2),
-                "count_acc": round(float(np.mean([x["space_models"][m]["det"]["count_acc"]["mean"] for x in gs])), 2),
-                "avg_ap": round(float(np.mean([x["space_models"][m]["det"]["avg_ap"]["mean"] for x in gs])), 2),
-                "ami": round(float(np.mean([x["space_models"][m]["rep"]["ami"]["mean"] for x in gs])), 2),
-                "fsa_1": round(float(np.mean([x["space_models"][m]["rep"]["fsa_1"]["mean"] for x in gs])), 2),
-                "fsa_4": round(float(np.mean([x["space_models"][m]["rep"]["fsa_4"]["mean"] for x in gs])), 2),
-                "fsa_16": round(float(np.mean([x["space_models"][m]["rep"]["fsa_16"]["mean"] for x in gs])), 2),
-                "fsa_64": round(float(np.mean([x["space_models"][m]["rep"]["fsa_64"]["mean"] for x in gs])), 2),
-                "cluster_acc": round(float(np.mean([x["space_models"][m]["rep"]["cluster_acc"]["mean"] for x in gs])), 2),
-            }
-        for m in ["slat", "slat+moc"]:
-            merged["summary"][m] = {
-                "fg_ari": round(float(np.mean([x["slat_models"][m]["fg_ari"]["mean"] for x in gs])), 2),
-                "ami": round(float(np.mean([x["slat_models"][m]["rep"]["ami"]["mean"] for x in gs])), 2),
-                "fsa_1": round(float(np.mean([x["slat_models"][m]["rep"]["fsa_1"]["mean"] for x in gs])), 2),
-                "fsa_16": round(float(np.mean([x["slat_models"][m]["rep"]["fsa_16"]["mean"] for x in gs])), 2),
-            }
+    merged["summary"] = _compute_scope_summary(list(merged["games"].values()))
+    merged["summary_jax15"] = _compute_scope_summary([merged["games"][g] for g in JAX15_GAMES if g in merged["games"]])
+    merged["summary_moc8"] = _compute_scope_summary([merged["games"][g] for g in MOC_GAMES if g in merged["games"]])
+    if existing_rl:
+        merged["downstream_rl"] = existing_rl
 
-    (RESULTS_DIR / "moc_jax_results.json").write_text(json.dumps(merged, indent=2))
+    main_p.write_text(json.dumps(merged, indent=2))
     (RESULTS_DIR / "moc_jax_visuals.json").write_text(json.dumps(visuals))
-    print(f"\nMerged {len(gs)} games into {RESULTS_DIR / 'moc_jax_results.json'}")
-    print(json.dumps(merged["summary"], indent=2))
+    print(f"\nMerged {len(merged['games'])} games into {main_p}")
+    print("JAXAtari-15 summary:", json.dumps(merged["summary_jax15"], indent=2))
+    print("All-19 summary:", json.dumps(merged["summary"], indent=2))
 
 
 def main():

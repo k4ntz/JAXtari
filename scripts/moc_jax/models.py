@@ -335,6 +335,7 @@ class SpaceMOC(nn.Module):
             "bg": bg,
             "alpha_map": alpha_map,
             "alpha_map_pure": alpha_map_pure,
+            "z_pres_raw": z_pres_raw,
             "z_pres_prob": z_pres_prob,
             "z_pres_prob_pure": z_pres_prob_pure,
             "z_where": z_where,
@@ -366,6 +367,11 @@ def compute_moc_motion_loss(
 
     BT = z_pres_pure.shape[0]
     l_pres = jnp.sum((z_pres_pure - motion_z_pres) ** 2) / BT
+    # Non-saturating pre-tanh BCE prevents dead grid cells on sparse-object games (e.g., Breakout, Beamrider, Seaquest)
+    z_pres_raw = out["z_pres_raw"]
+    bce_raw = jax.nn.softplus(z_pres_raw) - motion_z_pres * z_pres_raw
+    pos_w = jnp.where(motion_z_pres > 0.5, 4.0, 1.0)
+    l_pres_bce = jnp.sum(bce_raw * pos_w) / BT
 
     m_mask = (motion_z_pres > 0.5).astype(jnp.float32)
     p_mask = (z_pres_pure > 0.5).astype(jnp.float32)
@@ -373,7 +379,7 @@ def compute_moc_motion_loss(
     l_where = (jnp.sum(sq_w * m_mask) + jnp.sum(sq_w * p_mask)) / BT
 
     l_alpha = jnp.sum((alpha_pure - motion) ** 2) / BT
-    return 10.0 * l_pres + 100.0 * l_where + 1.0 * l_alpha
+    return 10.0 * l_pres + 0.6 * l_pres_bce + 100.0 * l_where + 1.0 * l_alpha
 
 
 def compute_object_continuity_loss(

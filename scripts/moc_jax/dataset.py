@@ -30,34 +30,89 @@ import numpy as np
 MOC_GAMES = [
     "airraid",
     "boxing",
-    "phoenix",       # Fixed-screen vertical gallery shooter equivalent for Carnival
-    "mspacman",
-    "pong",
+    "phoenix",       # Fixed-screen vertical gallery shooter equivalent for Carnival (also in JAXAtari-15)
+    "mspacman",      # Also in JAXAtari-15
+    "pong",          # Also in JAXAtari-15
     "riverraid",
     "spaceinvaders",
+    "tennis",        # Also in JAXAtari-15
+]
+
+JAX15_EXTRA_GAMES = [
+    "asteroids",
+    "beamrider",
+    "breakout",
+    "enduro",
+    "freeway",
+    "frostbite",
+    "gravitar",
+    "kangaroo",
+    "montezumarevenge",
+    "seaquest",
+    "skiing",
+]
+
+JAX15_GAMES = [
+    "asteroids",
+    "beamrider",
+    "breakout",
+    "enduro",
+    "freeway",
+    "frostbite",
+    "gravitar",
+    "kangaroo",
+    "montezumarevenge",
+    "mspacman",
+    "phoenix",
+    "pong",
+    "seaquest",
+    "skiing",
     "tennis",
 ]
 
+ALL_GAMES = sorted(list(dict.fromkeys(MOC_GAMES + JAX15_GAMES)))
+
 GAME_DISPLAY_NAMES = {
     "airraid": "Air Raid",
+    "asteroids": "Asteroids",
+    "beamrider": "Beamrider",
     "boxing": "Boxing",
-    "phoenix": "Phoenix (Carnival eq.)",
+    "breakout": "Breakout",
+    "enduro": "Enduro",
+    "freeway": "Freeway",
+    "frostbite": "Frostbite",
+    "gravitar": "Gravitar",
+    "kangaroo": "Kangaroo",
+    "montezumarevenge": "Montezuma’s Revenge",
     "mspacman": "Ms. Pacman",
+    "phoenix": "Phoenix (Carnival eq.)",
     "pong": "Pong",
     "riverraid": "Riverraid",
+    "seaquest": "Seaquest",
+    "skiing": "Skiing",
     "spaceinvaders": "Space Invaders",
     "tennis": "Tennis",
 }
 
-# Playfield y-bounds in [0, 1] matching MOC's src/dataset/labels.py filter_relevant_boxes
-# so unsupervised mode motion ignores HUD score/lives/fuel gauges just like Atari-OCTA.
+# Playfield y-bounds in [0, 1] excluding HUD score/lives/gauges
 PLAYFIELD_Y_BOUNDS = {
     "airraid": (0.06, 0.94),
+    "asteroids": (0.09, 0.95),
+    "beamrider": (0.20, 0.93),
     "boxing": (0.145, 0.86),
-    "phoenix": (0.12, 0.96),
+    "breakout": (0.15, 0.96),
+    "enduro": (0.48, 0.78),
+    "freeway": (0.10, 0.95),
+    "frostbite": (0.18, 0.93),
+    "gravitar": (0.12, 0.95),
+    "kangaroo": (0.04, 0.85),
+    "montezumarevenge": (0.20, 0.96),
     "mspacman": (0.02, 0.815),
+    "phoenix": (0.12, 0.96),
     "pong": (0.16, 0.935),
     "riverraid": (0.02, 0.77),
+    "seaquest": (0.24, 0.80),
+    "skiing": (0.14, 0.95),
     "spaceinvaders": (0.10, 0.94),
     "tennis": (0.06, 0.92),
 }
@@ -65,11 +120,22 @@ PLAYFIELD_Y_BOUNDS = {
 # Class names per game (relevant foreground objects only)
 GAME_CLASSES = {
     "airraid": ["Player", "Enemy", "Building", "PlayerShot", "EnemyShot"],
+    "asteroids": ["Player", "Asteroid", "Missile"],
+    "beamrider": ["Player", "Enemy", "PlayerShot", "EnemyShot", "Bonus"],
     "boxing": ["LeftBoxer", "RightBoxer"],
-    "phoenix": ["Player", "Enemy", "PlayerShot", "EnemyShot"],
+    "breakout": ["Player", "Ball"],
+    "enduro": ["Player", "EnemyCar"],
+    "freeway": ["Chicken", "Car"],
+    "frostbite": ["Bailey", "Obstacle", "Bear", "IceFloe"],
+    "gravitar": ["Ship", "Enemy", "FuelTank", "Projectile"],
+    "kangaroo": ["Player", "Monkey", "Coconut"],
+    "montezumarevenge": ["Player", "Enemy"],
     "mspacman": ["Pacman", "Ghost0", "Ghost1", "Ghost2", "Ghost3", "Fruit"],
+    "phoenix": ["Player", "Enemy", "PlayerShot", "EnemyShot"],
     "pong": ["Player", "Enemy", "Ball"],
     "riverraid": ["Player", "Enemy", "FuelTank", "Building", "Shot"],
+    "seaquest": ["Player", "Enemy", "Diver", "Projectile"],
+    "skiing": ["Skier", "Flag", "Tree", "Mogul"],
     "spaceinvaders": ["Player", "InvaderRow0", "InvaderRow1", "InvaderRow2", "InvaderRow3", "InvaderRow4", "InvaderRow5", "Bullet", "UFO"],
     "tennis": ["Player", "Enemy", "Ball"],
 }
@@ -149,6 +215,57 @@ def extract_gt_objects(game: str, obs, H: int, W: int) -> Tuple[np.ndarray, np.n
         add_field("player", 0)
         add_field("enemy", 1)
         add_field("ball", 2)
+    elif game == "asteroids":
+        add_field("player", 0)
+        add_field("asteroids", 1)
+        add_field("missiles", 2)
+    elif game == "beamrider":
+        add_field("player", 0)
+        for ef in ("white_ufo", "chasing_meteoroids", "falling_rocks", "lane_blockers", "kamikaze", "bouncer", "mothership"):
+            add_field(ef, 1)
+        add_field("player_shots", 2)
+        add_field("enemy_shots", 3)
+        add_field("coins", 4)
+        add_field("rejuvenator", 4)
+    elif game == "breakout":
+        add_field("player", 0)
+        add_field("ball", 1)
+    elif game == "enduro":
+        add_field("player", 0)
+        add_field("enemies", 1)
+    elif game == "freeway":
+        add_field("chicken", 0)
+        add_field("car", 1)
+    elif game == "frostbite":
+        add_field("bailey", 0)
+        add_field("obstacles", 1)
+        add_field("bear", 2)
+        add_field("ice_grid", 3)
+    elif game == "gravitar":
+        add_field("ship", 0)
+        add_field("enemies", 1)
+        add_field("saucer", 1)
+        add_field("ufo", 1)
+        add_field("fuel_tanks", 2)
+        add_field("projectiles", 3)
+    elif game == "kangaroo":
+        add_field("player", 0)
+        add_field("monkeys", 1)
+        add_field("falling_coconut", 2)
+        add_field("thrown_coconuts", 2)
+    elif game == "montezumarevenge":
+        add_field("player", 0)
+        add_field("enemies", 1)
+    elif game == "seaquest":
+        add_field("player", 0)
+        add_field("enemies", 1)
+        add_field("divers", 2)
+        add_field("projectiles", 3)
+    elif game == "skiing":
+        add_field("skier", 0)
+        add_field("flags", 1)
+        add_field("trees", 2)
+        add_field("moguls", 3)
     else:
         raise ValueError(f"Unsupported game: {game}")
 
@@ -200,9 +317,38 @@ def extract_motion_for_frame(
         is_bank = np.max(np.abs(frame_rgb.astype(np.int32) - bank_left), axis=-1) < 25
         fg_mask = (~is_water) & (~is_bank) & (diff_bg > 15)
         vis_motion = fg_mask.astype(np.uint8) * 255
+    elif game == "enduro":
+        # Unsupervised road-band + shoulder color subtraction: cars stand out from uniform road/shoulder
+        road_band = frame_rgb[int(0.52 * H) : r_hi, W // 3 : 2 * W // 3]
+        road_rgb = np.median(road_band.reshape(-1, 3), axis=0).astype(np.int32)
+        side_rgb = np.median(frame_rgb[int(0.52 * H) : r_hi, :10].reshape(-1, 3), axis=0).astype(np.int32)
+        not_road = np.max(np.abs(frame_rgb.astype(np.int32) - road_rgb), axis=-1) > 22
+        not_side = np.max(np.abs(frame_rgb.astype(np.int32) - side_rgb), axis=-1) > 22
+        # Remove thin 1-2px road boundary lines with 3x3 morphological opening
+        raw_fg = (not_road & not_side).astype(np.uint8) * 255
+        vis_motion = cv2.morphologyEx(raw_fg, cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8))
+    elif game == "frostbite":
+        # Above ice-water line (y < 0.52): static mode background subtraction (Bailey & Polar Bear).
+        # Inside water band (y >= 0.52): subtract dominant dark-blue water color so all moving ice floes & fish stand out!
+        mode_delta = np.max(np.abs(frame_rgb.astype(np.int32) - bg_rgb.astype(np.int32)), axis=-1)
+        vis_motion = (mode_delta > 18).astype(np.uint8) * 255
+        water_y = int(0.52 * H)
+        water_band = frame_rgb[water_y:r_hi, :]
+        # Dark blue water is the darkest dominant color in the water band
+        water_rgb = np.percentile(water_band.reshape(-1, 3), 25, axis=0).astype(np.int32)
+        not_water = np.max(np.abs(water_band.astype(np.int32) - water_rgb), axis=-1) > 24
+        vis_motion[water_y:r_hi, :] = not_water.astype(np.uint8) * 255
+    elif game == "breakout" and prev_rgb is not None:
+        # In Breakout, keep moving paddle & ball while ignoring static broken-brick holes
+        mode_delta = np.max(np.abs(frame_rgb.astype(np.int32) - bg_rgb.astype(np.int32)), axis=-1)
+        temp_delta = np.max(np.abs(frame_rgb.astype(np.int32) - prev_rgb.astype(np.int32)), axis=-1)
+        raw_fg = (mode_delta > 18) & (temp_delta > 15)
+        paddle_fg = (mode_delta > 18)
+        paddle_fg[: int(0.86 * H), :] = False
+        vis_motion = (raw_fg | paddle_fg).astype(np.uint8) * 255
     else:
         mode_delta = np.max(np.abs(frame_rgb.astype(np.int32) - bg_rgb.astype(np.int32)), axis=-1)
-        thresh = 15 if game == "tennis" else 18
+        thresh = 10 if game == "asteroids" else (15 if game in ("tennis", "skiing") else 18)
         vis_motion = (mode_delta > thresh).astype(np.uint8) * 255
 
     # Mask outside playfield (HUD score / lives)
@@ -236,6 +382,10 @@ def extract_motion_for_frame(
         if game == "mspacman" and (w < 6 or h < 6):
             continue
         if game == "boxing" and w * h < 8:
+            continue
+        if game == "enduro" and (w < 4 or h < 4):
+            continue
+        if game == "montezumarevenge" and (w < 4 or h < 5):
             continue
         if game == "tennis" and w * h < 2:
             continue
@@ -294,15 +444,21 @@ def _choose_exploratory_action(game: str, rng: np.random.Generator, n_actions: i
     """Exploratory sticky/shooting policy so every game displays rich multi-object scenes."""
     if step_i < 6:
         return 1 if n_actions > 1 else 0  # FIRE to start games like Pong/Tennis/SpaceInvaders
-    if game in ("airraid", "phoenix", "spaceinvaders", "riverraid"):
-        # Hold movement/fire actions with 40% fire bias so bullets & enemies populate the screen
+    if game in ("airraid", "phoenix", "spaceinvaders", "riverraid", "asteroids", "beamrider", "seaquest", "gravitar"):
+        # Hold movement/fire actions with 45% fire bias so bullets & enemies populate the screen
         if rng.random() < 0.45:
-            # Fire-capable actions are usually 1 or >= 10 in full Atari action space
             fire_acts = [a for a in range(n_actions) if a == 1 or a >= min(10, n_actions - 1)]
             return int(rng.choice(fire_acts))
         return int(rng.integers(0, n_actions))
+    if game == "enduro":
+        # Hold acceleration (FIRE / RIGHTFIRE / LEFTFIRE) so cars approach quickly
+        return int(rng.choice([a for a in range(n_actions) if a in (1, 7, 8) or a == 2 or a == 3]))
+    if game == "freeway":
+        # Push UP frequently so chicken crosses lanes among moving cars
+        return 1 if rng.random() < 0.7 else int(rng.integers(0, n_actions))
+    if game == "skiing":
+        return int(rng.integers(0, n_actions))
     if game == "boxing":
-        # Active movement + punching around center ring
         return int(rng.integers(0, n_actions))
     return int(rng.integers(0, n_actions))
 
@@ -326,8 +482,9 @@ def generate_game_dataset(
     render_fn = jax.jit(env.render)
 
     total_stacks = n_train_stacks + n_test_stacks
-    rng = np.random.default_rng(seed + 1000 * MOC_GAMES.index(game))
-    jkey = jax.random.PRNGKey(seed + 101 * MOC_GAMES.index(game))
+    g_idx = ALL_GAMES.index(game)
+    rng = np.random.default_rng(seed + 1000 * g_idx)
+    jkey = jax.random.PRNGKey(seed + 101 * g_idx)
 
     # Collect raw full-res stacks across diverse episodes
     raw_stacks: List[List[np.ndarray]] = []
@@ -342,8 +499,8 @@ def generate_game_dataset(
     # Spacing between sampled stacks so scenes are visually diverse
     stride_between_stacks = 6 if game in ("pong", "boxing", "tennis") else 5
 
-    # Warmup episode so objects enter the playfield (MsPacman has a ~260-frame start jingle)
-    warmup_frames = 360 if game == "mspacman" else 30
+    # Warmup episode so objects enter the playfield (MsPacman ~260-frame jingle, Beamrider sector banner)
+    warmup_frames = 360 if game == "mspacman" else (120 if game in ("beamrider", "seaquest") else 30)
     ep_cap = 1400 if game == "mspacman" else 450
     for w in range(warmup_frames):
         a = _choose_exploratory_action(game, rng, n_actions, w)

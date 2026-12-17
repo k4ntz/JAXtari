@@ -51,6 +51,17 @@ REWARD_SCALE = {
     "airraid": 50.0,
     "riverraid": 50.0,
     "mspacman": 50.0,
+    "asteroids": 50.0,
+    "beamrider": 50.0,
+    "breakout": 1.0,
+    "enduro": 1.0,
+    "freeway": 1.0,
+    "frostbite": 10.0,
+    "gravitar": 50.0,
+    "kangaroo": 100.0,
+    "montezumarevenge": 100.0,
+    "seaquest": 20.0,
+    "skiing": 100.0,
 }
 
 
@@ -66,10 +77,25 @@ def _center_scalar(obj, H: float, W: float, def_x: float = 0.5, def_y: float = 0
 
 
 def _centers_array(arr, H: float, W: float):
-    act = (arr.active > 0) & (arr.width > 0) & (arr.height > 0) & (arr.x >= 0) & (arr.y >= 0)
-    cx = jnp.clip((arr.x.astype(jnp.float32) + 0.5 * arr.width.astype(jnp.float32)) / W, 0.0, 1.0)
-    cy = jnp.clip((arr.y.astype(jnp.float32) + 0.5 * arr.height.astype(jnp.float32)) / H, 0.0, 1.0)
+    x = jnp.atleast_1d(arr.x.astype(jnp.float32))
+    y = jnp.atleast_1d(arr.y.astype(jnp.float32))
+    w = jnp.atleast_1d(arr.width.astype(jnp.float32))
+    h = jnp.atleast_1d(arr.height.astype(jnp.float32))
+    a = jnp.atleast_1d(arr.active)
+    act = (a > 0) & (w > 0) & (h > 0) & (x >= 0) & (y >= 0)
+    cx = jnp.clip((x + 0.5 * w) / W, 0.0, 1.0)
+    cy = jnp.clip((y + 0.5 * h) / H, 0.0, 1.0)
     return cx, cy, act
+
+
+def _centers_concat(obs, fields: Tuple[str, ...], H: float, W: float):
+    cxs, cys, ms = [], [], []
+    for f in fields:
+        cx, cy, m = _centers_array(getattr(obs, f), H, W)
+        cxs.append(cx)
+        cys.append(cy)
+        ms.append(m)
+    return jnp.concatenate(cxs, axis=0), jnp.concatenate(cys, axis=0), jnp.concatenate(ms, axis=0)
 
 
 def _pick_min_jax(cx, cy, mask, score, def_x=0.5, def_y=0.0):
@@ -149,6 +175,129 @@ def extract_gt_raw_jax(game: str, obs) -> jnp.ndarray:
         d2 = jnp.hypot(g2x - px, g2y - py)
         return jnp.array([px, py, g1x, g1y, g2x, g2y, gcx, gcy, d1, d2], dtype=jnp.float32)
 
+    if game == "breakout":
+        px, py, _ = _center_scalar(obs.player, H, W, 0.5, 0.90)
+        bx, by, _ = _center_scalar(obs.ball, H, W, 0.5, 0.50)
+        return jnp.array([px, py, bx, by], dtype=jnp.float32)
+
+    if game == "montezumarevenge":
+        px_a, py_a, pm_a = _centers_array(obs.player, H, W)
+        px = jnp.where(pm_a[0], px_a[0], 0.5)
+        py = jnp.where(pm_a[0], py_a[0], 0.5)
+        ex, ey, em = _centers_array(obs.enemies, H, W)
+        e1x, e1y, _ = _pick_min_jax(ex, ey, em, jnp.hypot(ex - px, ey - py), 0.5, 0.80)
+        return jnp.array([px, py, e1x, e1y], dtype=jnp.float32)
+
+    if game == "asteroids":
+        px, py, _ = _center_scalar(obs.player, H, W, 0.5, 0.5)
+        ax, ay, am = _centers_array(obs.asteroids, H, W)
+        d = jnp.where(am, jnp.hypot(ax - px, ay - py), 1e6)
+        order = jnp.argsort(d)
+        i0, i1 = order[0], order[1]
+        a1x, a1y = jnp.where(am[i0], ax[i0], 0.5), jnp.where(am[i0], ay[i0], 0.25)
+        a2x, a2y = jnp.where(am[i1], ax[i1], a1x), jnp.where(am[i1], ay[i1], a1y)
+        cnt = jnp.sum(am.astype(jnp.float32))
+        acx = jnp.where(cnt > 0, jnp.sum(jnp.where(am, ax, 0.0)) / jnp.maximum(1.0, cnt), 0.5)
+        acy = jnp.where(cnt > 0, jnp.sum(jnp.where(am, ay, 0.0)) / jnp.maximum(1.0, cnt), 0.25)
+        d1 = jnp.where(am[i0], d[i0], 1.0)
+        return jnp.array([px, py, a1x, a1y, a2x, a2y, acx, acy, jnp.minimum(1.0, cnt / 10.0), d1], dtype=jnp.float32)
+
+    if game == "beamrider":
+        px, py, _ = _center_scalar(obs.player, H, W, 0.5, 0.86)
+        ex, ey, em = _centers_concat(
+            obs,
+            ("white_ufo", "chasing_meteoroids", "falling_rocks", "lane_blockers", "kamikaze", "bouncer", "mothership"),
+            H,
+            W,
+        )
+        o1x, o1y, _ = _pick_min_jax(ex, ey, em, jnp.abs(ex - px) - 0.25 * ey, 0.5, 0.30)
+        o2x, o2y, _ = _pick_min_jax(ex, ey, em, -ey, 0.5, 0.30)
+        sx, sy, sm = _centers_array(obs.enemy_shots, H, W)
+        o3x, o3y, hs = _pick_min_jax(sx, sy, sm, jnp.hypot(sx - px, sy - py), 0.5, 0.0)
+        efrac = jnp.minimum(1.0, jnp.sum(em.astype(jnp.float32)) / 8.0)
+        return jnp.array([px, py, o1x, o1y, o2x, o2y, o3x, o3y, efrac, hs], dtype=jnp.float32)
+
+    if game == "enduro":
+        px, py, _ = _center_scalar(obs.player, H, W, 0.5, 0.72)
+        ex, ey, em = _centers_array(obs.enemies, H, W)
+        ahead = em & (ey < py + 0.04)
+        c1x, c1y, ha = _pick_min_jax(ex, ey, ahead, (py - ey) + 0.5 * jnp.abs(ex - px), 0.5, 0.52)
+        c2x, c2y, _ = _pick_min_jax(ex, ey, em, jnp.hypot(ex - px, ey - py), 0.5, 0.52)
+        cnt = jnp.sum(em.astype(jnp.float32))
+        cmx = jnp.where(cnt > 0, jnp.sum(jnp.where(em, ex, 0.0)) / jnp.maximum(1.0, cnt), 0.5)
+        cmy = jnp.where(cnt > 0, jnp.sum(jnp.where(em, ey, 0.0)) / jnp.maximum(1.0, cnt), 0.52)
+        return jnp.array([px, py, c1x, c1y, c2x, c2y, cmx, cmy, jnp.minimum(1.0, cnt / 7.0), ha], dtype=jnp.float32)
+
+    if game == "freeway":
+        px, py, _ = _center_scalar(obs.chicken, H, W, 0.30, 0.90)
+        cx, cy, cm = _centers_array(obs.car, H, W)
+        above = cm & (cy < py) & ((py - cy) < 0.14)
+        same = cm & (jnp.abs(cy - py) < 0.06)
+        c1x, c1y, ha = _pick_min_jax(cx, cy, above, jnp.abs(cx - px) + 1.2 * (py - cy), 0.0, jnp.maximum(0.0, py - 0.1))
+        c2x, c2y, hs = _pick_min_jax(cx, cy, same, jnp.abs(cx - px), 0.0, py)
+        c3x, c3y, _ = _pick_min_jax(cx, cy, cm, jnp.hypot(cx - px, cy - py), 0.5, 0.5)
+        d_ab = jnp.where(ha > 0.5, jnp.abs(c1x - px), 1.0)
+        d_sm = jnp.where(hs > 0.5, jnp.abs(c2x - px), 1.0)
+        return jnp.array([px, py, c1x, c1y, c2x, c2y, c3x, c3y, d_ab, d_sm], dtype=jnp.float32)
+
+    if game == "frostbite":
+        px, py, _ = _center_scalar(obs.bailey, H, W, 0.5, 0.45)
+        fx, fy, fm = _centers_array(obs.ice_grid, H, W)
+        f1x, f1y, hf = _pick_min_jax(fx, fy, fm, jnp.hypot(fx - px, fy - py), 0.5, 0.65)
+        below = fm & (fy > py + 0.04)
+        f2x, f2y, _ = _pick_min_jax(fx, fy, below, jnp.hypot(fx - px, fy - py), f1x, f1y)
+        ox, oy, om = _centers_concat(obs, ("obstacles", "bear"), H, W)
+        obx, oby, ho = _pick_min_jax(ox, oy, om, jnp.hypot(ox - px, oy - py), 0.5, 0.25)
+        return jnp.array([px, py, f1x, f1y, f2x, f2y, obx, oby, hf, ho], dtype=jnp.float32)
+
+    if game == "gravitar":
+        px, py, _ = _center_scalar(obs.ship, H, W, 0.5, 0.5)
+        ex, ey, em = _centers_concat(obs, ("enemies", "saucer", "ufo"), H, W)
+        e1x, e1y, he = _pick_min_jax(ex, ey, em, jnp.hypot(ex - px, ey - py), 0.5, 0.3)
+        fx, fy, fm = _centers_array(obs.fuel_tanks, H, W)
+        f1x, f1y, _ = _pick_min_jax(fx, fy, fm, jnp.hypot(fx - px, fy - py), 0.5, 0.7)
+        sx, sy, sm = _centers_array(obs.projectiles, H, W)
+        p1x, p1y, hp = _pick_min_jax(sx, sy, sm, jnp.hypot(sx - px, sy - py), 0.5, 0.0)
+        return jnp.array([px, py, e1x, e1y, f1x, f1y, p1x, p1y, he, hp], dtype=jnp.float32)
+
+    if game == "kangaroo":
+        px, py, _ = _center_scalar(obs.player, H, W, 0.2, 0.75)
+        mx, my, mm = _centers_array(obs.monkeys, H, W)
+        d = jnp.where(mm, jnp.hypot(mx - px, my - py), 1e6)
+        order = jnp.argsort(d)
+        i0, i1 = order[0], order[1]
+        hm = mm[i0].astype(jnp.float32)
+        m1x, m1y = jnp.where(mm[i0], mx[i0], 0.8), jnp.where(mm[i0], my[i0], 0.5)
+        m2x, m2y = jnp.where(mm[i1], mx[i1], m1x), jnp.where(mm[i1], my[i1], m1y)
+        cx, cy, cm = _centers_concat(obs, ("falling_coconut", "thrown_coconuts"), H, W)
+        c1x, c1y, hc = _pick_min_jax(cx, cy, cm, jnp.hypot(cx - px, cy - py), 0.5, 0.2)
+        return jnp.array([px, py, m1x, m1y, m2x, m2y, c1x, c1y, hm, hc], dtype=jnp.float32)
+
+    if game == "seaquest":
+        px, py, _ = _center_scalar(obs.player, H, W, 0.5, 0.5)
+        ex, ey, em = _centers_array(obs.enemies, H, W)
+        e1x, e1y, _ = _pick_min_jax(ex, ey, em, jnp.hypot(ex - px, ey - py), 0.5, 0.5)
+        dx, dy, dm = _centers_array(obs.divers, H, W)
+        d1x, d1y, hd = _pick_min_jax(dx, dy, dm, jnp.hypot(dx - px, dy - py), 0.5, 0.5)
+        sx, sy, sm = _centers_array(obs.projectiles, H, W)
+        p1x, p1y, _ = _pick_min_jax(sx, sy, sm, jnp.hypot(sx - px, sy - py), 0.5, 0.5)
+        efrac = jnp.minimum(1.0, jnp.sum(em.astype(jnp.float32)) / 10.0)
+        return jnp.array([px, py, e1x, e1y, d1x, d1y, p1x, p1y, efrac, hd], dtype=jnp.float32)
+
+    if game == "skiing":
+        px, py, _ = _center_scalar(obs.skier, H, W, 0.5, 0.25)
+        fx, fy, fm = _centers_array(obs.flags, H, W)
+        fb = fm & (fy > py - 0.05)
+        fcnt = jnp.sum(fb.astype(jnp.float32))
+        fgx = jnp.where(fcnt > 0, jnp.sum(jnp.where(fb, fx, 0.0)) / jnp.maximum(1.0, fcnt), 0.5)
+        fgy = jnp.where(fcnt > 0, jnp.sum(jnp.where(fb, fy, 0.0)) / jnp.maximum(1.0, fcnt), 0.85)
+        hfg = (fcnt > 0).astype(jnp.float32)
+        tx, ty, tm = _centers_array(obs.trees, H, W)
+        t1x, t1y, htr = _pick_min_jax(tx, ty, tm & (ty > py - 0.03), jnp.hypot(tx - px, ty - py), 0.0, 0.9)
+        mx, my, mm = _centers_array(obs.moguls, H, W)
+        m1x, m1y, _ = _pick_min_jax(mx, my, mm & (my > py - 0.03), jnp.hypot(mx - px, my - py), 0.0, 0.9)
+        return jnp.array([px, py, fgx, fgy, t1x, t1y, m1x, m1y, hfg, htr], dtype=jnp.float32)
+
     raise ValueError(f"Unsupported game: {game}")
 
 
@@ -159,7 +308,10 @@ def build_feature_vec(game: str, cur: jnp.ndarray, prev: jnp.ndarray) -> jnp.nda
     if game == "boxing":
         rel = jnp.array([cur[2] - cur[0], cur[3] - cur[1], cur[0] - prev[0], cur[1] - prev[1]], dtype=jnp.float32)
         return jnp.concatenate([cur, prev, rel], axis=-1)
-    # Unified 16-dim feature for all 5 multi-object games (phoenix, spaceinvaders, airraid, riverraid, mspacman)
+    if game in ("breakout", "montezumarevenge"):
+        rel = jnp.array([cur[2] - cur[0], cur[3] - cur[1], cur[2] - prev[2], cur[3] - prev[3]], dtype=jnp.float32)
+        return jnp.concatenate([cur, prev, rel], axis=-1)
+    # Unified 16-dim feature for all multi-object games
     rel = jnp.array([
         cur[2] - cur[0],
         cur[3] - cur[1],
@@ -178,9 +330,17 @@ def default_raw_np(game: str) -> np.ndarray:
         return np.array([0.5, 0.18, 0.5, 0.80, 0.5, 0.5], dtype=np.float32)
     if game == "boxing":
         return np.array([0.35, 0.5, 0.65, 0.5], dtype=np.float32)
+    if game == "breakout":
+        return np.array([0.5, 0.90, 0.5, 0.50], dtype=np.float32)
+    if game == "montezumarevenge":
+        return np.array([0.5, 0.5, 0.5, 0.80], dtype=np.float32)
     if game == "mspacman":
         return np.array([0.5, 0.5, 0.5, 0.3, 0.5, 0.3, 0.5, 0.3, 0.2, 0.2], dtype=np.float32)
-    return np.array([0.5, 0.82, 0.5, 0.25, 0.5, 0.25, 0.5, 0.0, 0.0, 0.0], dtype=np.float32)
+    if game == "freeway":
+        return np.array([0.30, 0.90, 0.0, 0.80, 0.0, 0.90, 0.5, 0.5, 1.0, 1.0], dtype=np.float32)
+    if game == "skiing":
+        return np.array([0.5, 0.25, 0.5, 0.85, 0.0, 0.9, 0.0, 0.9, 0.0, 0.0], dtype=np.float32)
+    return np.array([0.5, 0.72, 0.5, 0.30, 0.5, 0.30, 0.5, 0.20, 0.0, 0.0], dtype=np.float32)
 
 
 def extract_pred_raw_np(
@@ -216,14 +376,25 @@ def extract_pred_raw_np(
                 out[2 * ci], out[2 * ci + 1] = pt
         return out
 
-    if game == "boxing":
+    if game in ("boxing", "breakout"):
         for ci in range(2):
             pt = best_of_class([ci])
             if pt is not None:
                 out[2 * ci], out[2 * ci + 1] = pt
         return out
 
-    # Player (class 0 across all 5 games)
+    if game == "montezumarevenge":
+        pt_p = best_of_class([0])
+        px, py = pt_p if pt_p is not None else (float(prev_raw[0]), float(prev_raw[1]))
+        ex, ey = all_of_class([1])
+        if len(ex):
+            i1 = int(np.argmin(np.hypot(ex - px, ey - py)))
+            e1x, e1y = float(ex[i1]), float(ey[i1])
+        else:
+            e1x, e1y = float(prev_raw[2]), float(prev_raw[3])
+        return np.array([px, py, e1x, e1y], dtype=np.float32)
+
+    # Player (class 0 across all multi-object games)
     pt_p = best_of_class([0])
     px, py = pt_p if pt_p is not None else (float(prev_raw[0]), float(prev_raw[1]))
 
@@ -309,6 +480,179 @@ def extract_pred_raw_np(
             return np.array([px, py, g1x, g1y, g2x, g2y, gcx, gcy, d1, d2], dtype=np.float32)
         return np.array([px, py, 0.5, 0.3, 0.5, 0.3, 0.5, 0.3, 0.2, 0.2], dtype=np.float32)
 
+    if game == "asteroids":
+        ax, ay = all_of_class([1])
+        if len(ax):
+            ds = np.hypot(ax - px, ay - py)
+            order = np.argsort(ds)
+            a1x, a1y = float(ax[order[0]]), float(ay[order[0]])
+            a2x, a2y = (float(ax[order[1]]), float(ay[order[1]])) if len(ax) > 1 else (a1x, a1y)
+            acx, acy = float(np.mean(ax)), float(np.mean(ay))
+            return np.array([px, py, a1x, a1y, a2x, a2y, acx, acy, min(1.0, len(ax) / 10.0), float(ds[order[0]])], dtype=np.float32)
+        return np.array([px, py, 0.5, 0.25, 0.5, 0.25, 0.5, 0.25, 0.0, 1.0], dtype=np.float32)
+
+    if game == "beamrider":
+        ex, ey = all_of_class([1])
+        if len(ex):
+            i1 = int(np.argmin(np.abs(ex - px) - 0.25 * ey))
+            i2 = int(np.argmax(ey))
+            o1x, o1y, o2x, o2y = float(ex[i1]), float(ey[i1]), float(ex[i2]), float(ey[i2])
+        else:
+            o1x, o1y, o2x, o2y = 0.5, 0.30, 0.5, 0.30
+        sx, sy = all_of_class([3])
+        if len(sx):
+            i3 = int(np.argmin(np.hypot(sx - px, sy - py)))
+            o3x, o3y, hs = float(sx[i3]), float(sy[i3]), 1.0
+        else:
+            o3x, o3y, hs = 0.5, 0.0, 0.0
+        return np.array([px, py, o1x, o1y, o2x, o2y, o3x, o3y, min(1.0, len(ex) / 8.0), hs], dtype=np.float32)
+
+    if game == "enduro":
+        ex, ey = all_of_class([1])
+        ahead = ey < py + 0.04
+        if np.any(ahead):
+            aex, aey = ex[ahead], ey[ahead]
+            i1 = int(np.argmin((py - aey) + 0.5 * np.abs(aex - px)))
+            c1x, c1y, ha = float(aex[i1]), float(aey[i1]), 1.0
+        else:
+            c1x, c1y, ha = 0.5, 0.52, 0.0
+        if len(ex):
+            i2 = int(np.argmin(np.hypot(ex - px, ey - py)))
+            c2x, c2y = float(ex[i2]), float(ey[i2])
+            cmx, cmy = float(np.mean(ex)), float(np.mean(ey))
+        else:
+            c2x, c2y, cmx, cmy = 0.5, 0.52, 0.5, 0.52
+        return np.array([px, py, c1x, c1y, c2x, c2y, cmx, cmy, min(1.0, len(ex) / 7.0), ha], dtype=np.float32)
+
+    if game == "freeway":
+        cx, cy = all_of_class([1])
+        above = (cy < py) & ((py - cy) < 0.14)
+        if np.any(above):
+            ax, ay = cx[above], cy[above]
+            i1 = int(np.argmin(np.abs(ax - px) + 1.2 * (py - ay)))
+            c1x, c1y, d_ab = float(ax[i1]), float(ay[i1]), float(abs(ax[i1] - px))
+        else:
+            c1x, c1y, d_ab = 0.0, max(0.0, py - 0.1), 1.0
+        same = np.abs(cy - py) < 0.06
+        if np.any(same):
+            sx, sy = cx[same], cy[same]
+            i2 = int(np.argmin(np.abs(sx - px)))
+            c2x, c2y, d_sm = float(sx[i2]), float(sy[i2]), float(abs(sx[i2] - px))
+        else:
+            c2x, c2y, d_sm = 0.0, py, 1.0
+        if len(cx):
+            i3 = int(np.argmin(np.hypot(cx - px, cy - py)))
+            c3x, c3y = float(cx[i3]), float(cy[i3])
+        else:
+            c3x, c3y = 0.5, 0.5
+        return np.array([px, py, c1x, c1y, c2x, c2y, c3x, c3y, d_ab, d_sm], dtype=np.float32)
+
+    if game == "frostbite":
+        fx, fy = all_of_class([3])
+        if len(fx):
+            i1 = int(np.argmin(np.hypot(fx - px, fy - py)))
+            f1x, f1y, hf = float(fx[i1]), float(fy[i1]), 1.0
+            below = fy > py + 0.04
+            if np.any(below):
+                bfx, bfy = fx[below], fy[below]
+                i2 = int(np.argmin(np.hypot(bfx - px, bfy - py)))
+                f2x, f2y = float(bfx[i2]), float(bfy[i2])
+            else:
+                f2x, f2y = f1x, f1y
+        else:
+            f1x, f1y, f2x, f2y, hf = 0.5, 0.65, 0.5, 0.65, 0.0
+        ox, oy = all_of_class([1, 2])
+        if len(ox):
+            io = int(np.argmin(np.hypot(ox - px, oy - py)))
+            obx, oby, ho = float(ox[io]), float(oy[io]), 1.0
+        else:
+            obx, oby, ho = 0.5, 0.25, 0.0
+        return np.array([px, py, f1x, f1y, f2x, f2y, obx, oby, hf, ho], dtype=np.float32)
+
+    if game == "gravitar":
+        ex, ey = all_of_class([1])
+        if len(ex):
+            i1 = int(np.argmin(np.hypot(ex - px, ey - py)))
+            e1x, e1y, he = float(ex[i1]), float(ey[i1]), 1.0
+        else:
+            e1x, e1y, he = 0.5, 0.3, 0.0
+        fx, fy = all_of_class([2])
+        if len(fx):
+            i2 = int(np.argmin(np.hypot(fx - px, fy - py)))
+            f1x, f1y = float(fx[i2]), float(fy[i2])
+        else:
+            f1x, f1y = 0.5, 0.7
+        sx, sy = all_of_class([3])
+        if len(sx):
+            i3 = int(np.argmin(np.hypot(sx - px, sy - py)))
+            p1x, p1y, hp = float(sx[i3]), float(sy[i3]), 1.0
+        else:
+            p1x, p1y, hp = 0.5, 0.0, 0.0
+        return np.array([px, py, e1x, e1y, f1x, f1y, p1x, p1y, he, hp], dtype=np.float32)
+
+    if game == "kangaroo":
+        mx, my = all_of_class([1])
+        if len(mx):
+            ds = np.hypot(mx - px, my - py)
+            order = np.argsort(ds)
+            m1x, m1y, hm = float(mx[order[0]]), float(my[order[0]]), 1.0
+            m2x, m2y = (float(mx[order[1]]), float(my[order[1]])) if len(mx) > 1 else (m1x, m1y)
+        else:
+            m1x, m1y, m2x, m2y, hm = 0.8, 0.5, 0.8, 0.5, 0.0
+        cx, cy = all_of_class([2])
+        if len(cx):
+            ic = int(np.argmin(np.hypot(cx - px, cy - py)))
+            c1x, c1y, hc = float(cx[ic]), float(cy[ic]), 1.0
+        else:
+            c1x, c1y, hc = 0.5, 0.2, 0.0
+        return np.array([px, py, m1x, m1y, m2x, m2y, c1x, c1y, hm, hc], dtype=np.float32)
+
+    if game == "seaquest":
+        ex, ey = all_of_class([1])
+        if len(ex):
+            i1 = int(np.argmin(np.hypot(ex - px, ey - py)))
+            e1x, e1y = float(ex[i1]), float(ey[i1])
+        else:
+            e1x, e1y = 0.5, 0.5
+        dx, dy = all_of_class([2])
+        if len(dx):
+            i2 = int(np.argmin(np.hypot(dx - px, dy - py)))
+            d1x, d1y, hd = float(dx[i2]), float(dy[i2]), 1.0
+        else:
+            d1x, d1y, hd = 0.5, 0.5, 0.0
+        sx, sy = all_of_class([3])
+        if len(sx):
+            i3 = int(np.argmin(np.hypot(sx - px, sy - py)))
+            p1x, p1y = float(sx[i3]), float(sy[i3])
+        else:
+            p1x, p1y = 0.5, 0.5
+        return np.array([px, py, e1x, e1y, d1x, d1y, p1x, p1y, min(1.0, len(ex) / 10.0), hd], dtype=np.float32)
+
+    if game == "skiing":
+        fx, fy = all_of_class([1])
+        fb = fy > py - 0.05
+        if np.any(fb):
+            fgx, fgy, hfg = float(np.mean(fx[fb])), float(np.mean(fy[fb])), 1.0
+        else:
+            fgx, fgy, hfg = 0.5, 0.85, 0.0
+        tx, ty = all_of_class([2])
+        tb = ty > py - 0.03
+        if np.any(tb):
+            atx, aty = tx[tb], ty[tb]
+            it = int(np.argmin(np.hypot(atx - px, aty - py)))
+            t1x, t1y, htr = float(atx[it]), float(aty[it]), 1.0
+        else:
+            t1x, t1y, htr = 0.0, 0.9, 0.0
+        mx, my = all_of_class([3])
+        mb = my > py - 0.03
+        if np.any(mb):
+            amx, amy = mx[mb], my[mb]
+            im = int(np.argmin(np.hypot(amx - px, amy - py)))
+            m1x, m1y = float(amx[im]), float(amy[im])
+        else:
+            m1x, m1y = 0.0, 0.9
+        return np.array([px, py, fgx, fgy, t1x, t1y, m1x, m1y, hfg, htr], dtype=np.float32)
+
     raise ValueError(game)
 
 
@@ -340,7 +684,7 @@ def train_info_star_ppo(
 ) -> Tuple[ActorCriticMLP, Dict, float]:
     env = jaxatari.make(game)
     n_actions = env.action_space().n
-    feat_dim = 12 if game == "boxing" else 16
+    feat_dim = 12 if game in ("boxing", "breakout", "montezumarevenge") else 16
     r_scale = REWARD_SCALE[game]
     model = ActorCriticMLP(action_dim=n_actions, hidden=64)
 
@@ -358,7 +702,7 @@ def train_info_star_ppo(
 
     def reset_one(key):
         obs, st = env.reset(key)
-        if game in ("pong", "tennis"):
+        if game in ("pong", "tennis", "breakout"):
             obs, st, _, _ = env_step_skip(st, jnp.int32(1))
         coords = extract_gt_raw_jax(game, obs)
         return st, coords, coords
@@ -504,7 +848,7 @@ def evaluate_policy_episodes(
 
     keys = jnp.stack([jax.random.PRNGKey(1000 * seed + ep) for ep in range(n_episodes)])
     obs, states = reset_v(keys)
-    if game in ("pong", "tennis"):
+    if game in ("pong", "tennis", "breakout"):
         fire_acts = jnp.ones((n_episodes,), dtype=jnp.int32)
         for _ in range(frame_skip):
             obs, states, _, _, _ = step_v(states, fire_acts)
@@ -593,10 +937,10 @@ def run_rl_benchmark(games: List[str], seeds=(0, 1, 2), eval_episodes=5, out_fil
         per_method: Dict[str, List[float]] = {k: [] for k in ["random", "space", "space+m", "space+moc", "info_star"]}
         per_seed_means: Dict[str, List[float]] = {k: [] for k in per_method}
 
-        lr_use = 2.0e-3 if game in ("boxing", "tennis") else 1.5e-3
-        num_updates = 550 if game in ("pong", "tennis") else 450
-        stoch = game in ("mspacman", "phoenix", "spaceinvaders", "airraid", "riverraid")
-        max_st = 900 if game in ("phoenix", "spaceinvaders", "airraid", "riverraid", "mspacman") else 1000
+        lr_use = 2.0e-3 if game in ("boxing", "tennis", "breakout", "freeway") else 1.5e-3
+        num_updates = 550 if game in ("pong", "tennis", "breakout", "freeway", "skiing") else 450
+        stoch = game in ("mspacman", "phoenix", "spaceinvaders", "airraid", "riverraid", "asteroids", "frostbite", "gravitar", "seaquest")
+        max_st = 900 if game in ("phoenix", "spaceinvaders", "airraid", "riverraid", "mspacman", "asteroids", "beamrider", "seaquest", "frostbite", "kangaroo", "gravitar", "enduro") else 1000
 
         for sd in seeds:
             p_model, p_params, tr_sec = train_info_star_ppo(
