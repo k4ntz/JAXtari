@@ -691,8 +691,9 @@ class PixelObsWrapper(JaxtariWrapper):
         # If we are doing wrapper-side resizing (legacy), we still calculate manually
         if self.do_pixel_resize:
             height, width = self.pixel_resize_shape
-            channels = 1 if self.grayscale else final_shape[2]
-            final_shape = (height, width, channels)
+            final_shape = (height, width, final_shape[2])
+        if self.grayscale:
+            final_shape = (*final_shape[:2], 1)
 
         # Create the space for a single preprocessed frame
         image_space = spaces.Box(low=0, high=255, shape=final_shape, dtype=jnp.uint8)
@@ -798,8 +799,9 @@ class PixelAndObjectCentricWrapper(JaxtariWrapper):
         # If we are doing wrapper-side resizing (legacy), we still calculate manually
         if self.do_pixel_resize:
             height, width = self.pixel_resize_shape
-            channels = 1 if self.grayscale else final_shape[2]
-            final_shape = (height, width, channels)
+            final_shape = (height, width, final_shape[2])
+        if self.grayscale:
+            final_shape = (*final_shape[:2], 1)
         
         image_space = spaces.Box(low=0, high=255, shape=final_shape, dtype=jnp.uint8)
         stacked_image_space = spaces.stack_space(image_space, self.frame_stack_size)
@@ -913,6 +915,14 @@ class PixelAndObjectObsWrapper(PixelAndObjectCentricWrapper):
     Exactly the same as PixelAndObjectCentricWrapper, but return structured OC-obs instead of flattened array.
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        pixel_space = self._observation_space.spaces[0]
+        object_space = spaces.stack_space(
+            self._env.observation_space(), self.frame_stack_size
+        )
+        self._observation_space = spaces.Tuple((pixel_space, object_space))
+
     @functools.partial(jax.jit, static_argnums=(0,))
     def reset(
         self, key: chex.PRNGKey
@@ -966,6 +976,8 @@ class PixelAndObjectObsWrapper(PixelAndObjectCentricWrapper):
         image_stack = jnp.concatenate([state.image_stack[1:], jnp.expand_dims(processed_image, axis=0)], axis=0)
 
         reward = jnp.sum(rewards)
+        if self.clip_reward:
+            reward = jnp.sign(reward)
         terminated = terminations.any()
         truncated = truncations.any()
         # Autoreset (gym SAME_STEP): real reset(key), skipped under vmap when none done.
@@ -1016,11 +1028,7 @@ class FlattenObservationWrapper(JaxtariWrapper):
 
     def _process_obs(self, obs_tree: chex.ArrayTree) -> chex.ArrayTree:
         """Applies .flatten() to each leaf array in the pytree."""
-        def flatten_and_cast(leaf):
-            flattened = leaf.flatten()
-            # Cast to float32 to match space dtype
-            return flattened.astype(jnp.float32) if isinstance(leaf, jnp.ndarray) else flattened
-        return jax.tree.map(flatten_and_cast, obs_tree)
+        return jax.tree.map(lambda leaf: leaf.flatten(), obs_tree)
 
     @functools.partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey) -> Tuple[chex.ArrayTree, Any]:
